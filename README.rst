@@ -64,6 +64,10 @@ products of all its subcategories, at any depth:
 
   $ poetry run ct scrape products --db-path inventory.sqlite DC0000001+
 
+The retailer's API sometimes returns a page lacking products.  Such a page is
+requested again a few times, and reported at the end of the run if still
+incomplete.  The last page of a category is not checked.
+
 ``scrape products`` also records the SKU and current price of the products
 having a single SKU, which ``scrape skus`` then skips.
 

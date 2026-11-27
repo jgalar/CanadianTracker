@@ -90,6 +90,15 @@ _base_headers = {
 }
 
 
+# Number of products per page of a product listing.
+_PRODUCTS_PER_PAGE = 48
+
+# How many times to request a listing page lacking products, and the delay in
+# seconds between those requests.
+_INCOMPLETE_PAGE_TRIES = 5
+_INCOMPLETE_PAGE_DELAY = 2
+
+
 def request_categories(fetcher: Fetcher) -> Response:
     """Request the category tree."""
     return fetcher.get(
@@ -111,7 +120,7 @@ def request_category_products(
     do differ.  The parameter can't be omitted (status 400), so always pass
     level 1."""
     return fetcher.get(
-        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-1&q1={category_id}&experience=category;count=48;page={page_number}",
+        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-1&q1={category_id}&experience=category;count={_PRODUCTS_PER_PAGE};page={page_number}",
         headers=_base_headers,
     )
 
@@ -326,6 +335,7 @@ class ProductInventory(Iterable):
         dev_max_pages_per_category: int = 0,
         on_page: Callable[[str, int, int, int], None] | None = None,
         category_ids: Sequence[str] | None = None,
+        on_incomplete_page: Callable[[str, int, int, int], None] | None = None,
     ):
         """If `category_ids` is given, scrape those categories only, and ignore
         `category_levels_to_scrape`.  An ID followed by "+" also selects all the
@@ -336,9 +346,15 @@ class ProductInventory(Iterable):
 
         `on_page` is called for each page of products received, before its
         products are yielded, with the full name of the category, its level in the
-        category tree, the page number and the number of pages of the category."""
+        category tree, the page number and the number of pages of the category.
+
+        A page other than the last one having fewer products than expected is
+        requested again.  If that doesn't help, `on_incomplete_page` is called
+        with the full name of the category, the page number, the number of pages
+        and the number of products obtained."""
         self._fetcher = fetcher
         self._on_page = on_page
+        self._on_incomplete_page = on_incomplete_page
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
         # The Triangle product listing API seems to have an internal limit
@@ -435,6 +451,11 @@ class ProductInventory(Iterable):
             page = 1
             num_pages = None
 
+            # Attempts at getting the current page, and the most complete
+            # response among them.
+            tries = 0
+            best_response = None
+
             while num_pages is None or page < (num_pages + 1):
                 logger.debug(
                     f"Fetching listing of category {cat.full_name} (page {page}/{num_pages})"
@@ -455,6 +476,32 @@ class ProductInventory(Iterable):
 
                 if num_pages is None:
                     num_pages = int(response["pagination"]["total"])
+
+                # The API was observed to occasionally return an empty page in
+                # the middle of a listing, and the full page when asked again.
+                tries += 1
+                if best_response is None or len(response["products"]) > len(
+                    best_response["products"]
+                ):
+                    best_response = response
+
+                num_products = len(best_response["products"])
+                if page < num_pages and num_products < _PRODUCTS_PER_PAGE:
+                    logger.warning(
+                        f"Page {page}/{num_pages} of category {cat.full_name} has {len(response['products'])} products instead of {_PRODUCTS_PER_PAGE} (try {tries}/{_INCOMPLETE_PAGE_TRIES})"
+                    )
+                    if tries < _INCOMPLETE_PAGE_TRIES:
+                        time.sleep(_INCOMPLETE_PAGE_DELAY)
+                        continue
+
+                    if self._on_incomplete_page is not None:
+                        self._on_incomplete_page(
+                            cat.full_name, page, num_pages, num_products
+                        )
+
+                response = best_response
+                tries = 0
+                best_response = None
 
                 if self._on_page is not None:
                     self._on_page(cat.full_name, level, page, num_pages)
