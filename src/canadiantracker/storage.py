@@ -410,6 +410,16 @@ class ProductRepository:
             self._session.commit()
         self._session.execute(sqlalchemy.text("VACUUM"))
 
+    def products_needing_sku_scrape(self) -> orm.Query[_StorageProduct]:
+        """Products whose SKUs are not known to be all present: all of them,
+        except single-SKU products that have a SKU."""
+        return self.products().filter(
+            sqlalchemy.or_(
+                _StorageProduct.is_multi_sku.is_not(False),
+                ~_StorageProduct.skus.any(),
+            )
+        )
+
     def get_product_by_code(self, product_code: str) -> _StorageProduct | None:
         _validate_product_code_format(product_code)
         result = self.products().filter(_StorageProduct.code == product_code)

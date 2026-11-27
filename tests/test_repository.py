@@ -200,3 +200,22 @@ def test_multi_sku_flag(repository: storage.ProductRepository):
     # None means unknown, it doesn't erase what we know.
     assert add(None) is False
     assert add(True) is True
+
+
+def test_products_needing_sku_scrape(repository: storage.ProductRepository):
+    cases = [
+        # code, is_multi_sku, has a SKU
+        ("0000001P", False, True),
+        ("0000002P", False, False),
+        ("0000003P", True, True),
+        ("0000004P", True, False),
+        ("0000005P", None, True),
+        ("0000006P", None, False),
+    ]
+    for code, is_multi_sku, has_sku in cases:
+        product = repository.add_product(code, "Hello", False, "/foo", is_multi_sku)
+        if has_sku:
+            repository.add_sku(product, code[:7], f"000-000{code[6]}-0")
+
+    codes = sorted(p.code for p in repository.products_needing_sku_scrape())
+    assert codes == [code for code, _, _ in cases[1:]]
