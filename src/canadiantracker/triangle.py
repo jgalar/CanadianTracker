@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import decimal
 import logging
 import re
@@ -366,6 +367,34 @@ def _select_categories(
     return selected
 
 
+@dataclasses.dataclass(frozen=True)
+class PageProgress:
+    """Position of a page of products in the scrape of an inventory.  Indices and
+    page numbers start at 1."""
+
+    category_name: str
+    # Level of the category in the category tree.
+    category_level: int
+    category_index: int
+    num_categories: int
+    # Page within the category.
+    page: int
+    num_pages: int
+    # Page within all the categories being scraped.
+    total_page: int
+    num_total_pages: int
+
+
+def _num_listing_requests(num_pages: int, max_pages: int) -> int:
+    """Number of pages requested to list a category having `num_pages` pages,
+    `max_pages` being a limit, or 0 for none."""
+    if max_pages != 0:
+        num_pages = min(num_pages, max_pages)
+
+    # The first page is requested even if the category has no pages.
+    return max(num_pages, 1)
+
+
 class ProductInventory(Iterable):
     """Iterates over all products in the store's inventory via the Triangle API."""
 
@@ -375,9 +404,10 @@ class ProductInventory(Iterable):
         category_levels_to_scrape: list[int] | None,
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
-        on_page: Callable[[str, int, int, int], None] | None = None,
+        on_page: Callable[[PageProgress], None] | None = None,
         category_selectors: Sequence[str] | None = None,
         on_incomplete_page: Callable[[str, int, int, int], None] | None = None,
+        on_page_count: Callable[[str, int, int, int], None] | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -386,9 +416,14 @@ class ProductInventory(Iterable):
 
         Raise InvalidCategorySelectorError if a selector matches nothing.
 
+        Iterating starts by getting the number of pages of each category to
+        scrape.  `on_page_count` is called for each of them, with the full name of
+        the category, its number of pages, its index and the number of
+        categories.
+
         `on_page` is called for each page of products received, before its
-        products are yielded, with the full name of the category, its level in the
-        category tree, the page number and the number of pages of the category.
+        products are yielded.  The total number of pages it receives is adjusted
+        if the number of pages of a category changed since it was first obtained.
 
         A page other than the last one having fewer products than expected is
         requested again.  If that doesn't help, `on_incomplete_page` is called
@@ -397,6 +432,7 @@ class ProductInventory(Iterable):
         self._fetcher = fetcher
         self._on_page = on_page
         self._on_incomplete_page = on_incomplete_page
+        self._on_page_count = on_page_count
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
         # The Triangle product listing API seems to have an internal limit
@@ -461,15 +497,49 @@ class ProductInventory(Iterable):
             or level in self._category_levels_to_scrape
         )
 
-    def __iter__(self) -> Iterator[Product]:
-        num_categories_scraped = 0
-
-        for cat, level in self._categories.iter_preorder():
-            if not self._is_selected(cat, level):
+    def _request_page(self, category: _ProductCategory, page: int) -> dict:
+        """Request a page of the listing of a category until a response is
+        received."""
+        while True:
+            try:
+                response = request_category_products(
+                    self._fetcher, category.id, page_number=page
+                )
+            except FetcherUnavailableError:
+                raise
+            except Exception as e:
+                logger.warning(
+                    f"Request of page {page} of category {category.full_name} failed with exception: {e}"
+                )
                 continue
 
-            num_categories_scraped += 1
+            return response.json(parse_float=decimal.Decimal)
 
+    def __iter__(self) -> Iterator[Product]:
+        categories = [
+            (cat, level)
+            for cat, level in self._categories.iter_preorder()
+            if self._is_selected(cat, level)
+        ]
+        if self._dev_max_categories != 0:
+            categories = categories[: self._dev_max_categories]
+
+        # Number of pages to be requested for each category.
+        expected_requests = []
+        for index, (cat, _) in enumerate(categories, start=1):
+            response = self._request_page(cat, 1)
+            num_pages = int(response["pagination"]["total"])
+            expected_requests.append(
+                _num_listing_requests(num_pages, self._dev_max_pages_per_category)
+            )
+
+            if self._on_page_count is not None:
+                self._on_page_count(cat.full_name, num_pages, index, len(categories))
+
+        num_total_pages = sum(expected_requests)
+        total_page = 0
+
+        for index, (cat, level) in enumerate(categories, start=1):
             page = 1
             num_pages = None
 
@@ -482,22 +552,16 @@ class ProductInventory(Iterable):
                 logger.debug(
                     f"Fetching listing of category {cat.full_name} (page {page}/{num_pages})"
                 )
-                try:
-                    response = request_category_products(
-                        self._fetcher, cat.id, page_number=page
-                    )
-                except FetcherUnavailableError:
-                    raise
-                except Exception as e:
-                    logger.warning(
-                        f"Request of page {page} of category {cat.full_name} failed with exception: {e}"
-                    )
-                    continue
-
-                response = response.json(parse_float=decimal.Decimal)
+                response = self._request_page(cat, page)
 
                 if num_pages is None:
                     num_pages = int(response["pagination"]["total"])
+                    num_total_pages += (
+                        _num_listing_requests(
+                            num_pages, self._dev_max_pages_per_category
+                        )
+                        - expected_requests[index - 1]
+                    )
 
                 # The API was observed to occasionally return an empty page in
                 # the middle of a listing, and the full page when asked again.
@@ -525,8 +589,20 @@ class ProductInventory(Iterable):
                 tries = 0
                 best_response = None
 
+                total_page += 1
                 if self._on_page is not None:
-                    self._on_page(cat.full_name, level, page, num_pages)
+                    self._on_page(
+                        PageProgress(
+                            category_name=cat.full_name,
+                            category_level=level,
+                            category_index=index,
+                            num_categories=len(categories),
+                            page=page,
+                            num_pages=num_pages,
+                            total_page=total_page,
+                            num_total_pages=num_total_pages,
+                        )
+                    )
 
                 for product in response["products"]:
                     assert product["type"] == "PRODUCT"
@@ -540,12 +616,6 @@ class ProductInventory(Iterable):
                     break
 
                 page = page + 1
-
-            if (
-                self._dev_max_categories != 0
-                and self._dev_max_categories == num_categories_scraped
-            ):
-                break
 
 
 class NoSuchProductException(RuntimeError):

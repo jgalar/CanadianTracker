@@ -123,8 +123,9 @@ def test_category_selection(
         fetch.CurlFetcher(), levels, category_selectors=selectors
     )
     assert list(inventory) == []
-    # Categories without products give a single page.
-    assert listed == expected
+    # The pages of all categories are counted, then the categories, whose
+    # listings have a single page, are listed.
+    assert listed == expected * 2
 
 
 @pytest.mark.parametrize(
@@ -158,20 +159,68 @@ def test_page_callback(monkeypatch: pytest.MonkeyPatch):
         return fetch.Response(200, json.dumps(body))
 
     monkeypatch.setattr(triangle, "request_category_products", products)
+    counts = []
     pages = []
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
         category_selectors=["B", "C"],
-        on_page=lambda *args: pages.append(args),
+        on_page_count=lambda *args: counts.append(args),
+        on_page=pages.append,
     )
     assert list(inventory) == []
+    assert counts == [("A > B", 2, 1, 2), ("C", 2, 2, 2)]
     assert pages == [
-        ("A > B", 2, 1, 2),
-        ("A > B", 2, 2, 2),
-        ("C", 1, 1, 2),
-        ("C", 1, 2, 2),
+        triangle.PageProgress("A > B", 2, 1, 2, 1, 2, 1, 4),
+        triangle.PageProgress("A > B", 2, 1, 2, 2, 2, 2, 4),
+        triangle.PageProgress("C", 1, 2, 2, 1, 2, 3, 4),
+        triangle.PageProgress("C", 1, 2, 2, 2, 2, 4, 4),
     ]
+
+
+@pytest.mark.parametrize(
+    "counted, listed, max_pages, expected",
+    [
+        # The category gained or lost pages after they were counted.
+        (1, 3, 0, [(1, 3), (2, 3), (3, 3)]),
+        (3, 1, 0, [(1, 1)]),
+        # An empty category.
+        (0, 0, 0, [(1, 1)]),
+        (5, 5, 2, [(1, 2), (2, 2)]),
+    ],
+)
+def test_total_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    counted: int,
+    listed: int,
+    max_pages: int,
+    expected: list[tuple[int, int]],
+):
+    _fake_api(monkeypatch)
+    totals = [counted]
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        total = totals.pop() if totals else listed
+        # Full pages, so that none is requested again.
+        body = {
+            "pagination": {"total": total},
+            "products": [_search_result(type="PRODUCT")] * 48,
+        }
+        return fetch.Response(200, json.dumps(body, default=float))
+
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    pages = []
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_selectors=["C"],
+        dev_max_pages_per_category=max_pages,
+        on_page=lambda p: pages.append((p.total_page, p.num_total_pages)),
+    )
+    list(inventory)
+    assert pages == expected
 
 
 def test_balloon_bouquet_search_result():
@@ -204,6 +253,8 @@ def test_incomplete_page(
 ):
     _fake_api(monkeypatch)
     sizes = [list(s) for s in page_sizes]
+    # The request counting the pages.
+    sizes[0].insert(0, 48)
     requests = []
 
     def products(
@@ -226,5 +277,5 @@ def test_incomplete_page(
         on_incomplete_page=lambda *args: reported.append(args),
     )
     assert len(list(inventory)) == expected_products
-    assert requests == expected_requests
+    assert requests == [1] + expected_requests
     assert reported == incomplete

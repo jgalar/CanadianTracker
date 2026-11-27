@@ -138,10 +138,8 @@ def scrape_products(
             ),
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
-            on_page=lambda name, level, page, num_pages: click.echo(
-                f"Products from category {name} "
-                f"(level {level}, page {page}/{num_pages})"
-            ),
+            on_page_count=_print_page_count,
+            on_page=_print_page_progress,
             category_selectors=categories or None,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
@@ -167,6 +165,21 @@ def scrape_products(
         _print_summary(
             f"Failed to add {len(failures)} product(s)", list(failures.values())
         )
+
+
+def _print_page_count(name: str, num_pages: int, index: int, num_categories: int):
+    click.echo(f"Counting pages [{index}/{num_categories}] {name}: {num_pages} page(s)")
+
+
+def _print_page_progress(progress: triangle.PageProgress):
+    percentage = 100 * progress.total_page // progress.num_total_pages
+    click.echo(
+        f"[page {progress.total_page}/{progress.num_total_pages}, {percentage}%] "
+        f"Category {progress.category_name} "
+        f"(level {progress.category_level}, "
+        f"category {progress.category_index}/{progress.num_categories}, "
+        f"page {progress.page}/{progress.num_pages})"
+    )
 
 
 def _add_product(
