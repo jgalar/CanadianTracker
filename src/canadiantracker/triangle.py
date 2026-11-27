@@ -211,7 +211,11 @@ class ProductInventory(Iterable):
         category_levels_to_scrape: list[int] | None = None,
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
+        on_category_start: Callable[[str], None] | None = None,
     ):
+        """`on_category_start` is called with the full name of each category,
+        before its products are yielded."""
+        self._on_category_start = on_category_start
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
         # The Triangle product listing API seems to have an internal limit
@@ -298,7 +302,9 @@ class ProductInventory(Iterable):
 
             num_categories_scraped += 1
 
-            logger.debug(f"Starting category {cat.full_name}")
+            if self._on_category_start is not None:
+                self._on_category_start(cat.full_name)
+
             page = 1
             num_pages = None
 
