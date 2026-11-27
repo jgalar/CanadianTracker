@@ -1,5 +1,5 @@
 import pytest
-from click.testing import CliRunner
+from typer.testing import CliRunner
 
 from canadiantracker import fetch, tjson, triangle
 from canadiantracker.cli import api_format, cli

@@ -12,7 +12,8 @@
   exception other than `FetcherUnavailableError`.  A test fake with a wrong
   signature (the parameter must be named `page_number`) hangs the tests instead
   of failing them.  Patch `triangle.time.sleep` in tests.
-- `ProductRepository` only commits its session in `__del__`.
+- `ProductRepository` only commits its session when asked to or in `__del__`.
+  The CLI commits when the command finishes.
 - A schema change needs a migration in
   `src/canadiantracker/migrations/versions/` and an update of
   `ProductRepository.ALEMBIC_REVISION`.
