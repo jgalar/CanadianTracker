@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 import click
 
-from canadiantracker import fetch, triangle
+from canadiantracker import fetch, tjson, triangle
 from canadiantracker.cli import api_format, utils
 
 
@@ -24,7 +24,9 @@ _raw_option = click.option(
 
 
 def show_response(
-    response: fetch.Response, raw: bool, formatter: Callable[[dict], list[str]]
+    response: fetch.Response,
+    raw: bool,
+    formatter: Callable[[tjson.ObjVal], list[str]],
 ):
     """Print `response`, formatted using `formatter` unless `raw` is True.
 

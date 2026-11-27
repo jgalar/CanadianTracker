@@ -10,7 +10,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from canadiantracker import fetch
+from canadiantracker import fetch, tjson
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -139,19 +139,23 @@ def test_chromium_unavailable(tmp_path: pathlib.Path, port_file: str | None):
             f.get("http://127.0.0.1:1/", headers={})
 
 
+def _field(response: fetch.Response, key: str) -> str:
+    return response.json().at(key, tjson.StrVal).val
+
+
 def test_get(fetcher: fetch.Fetcher, server_url: str):
     response = fetcher.get(server_url + "/foo?a=1;b=2", headers={"x-test": "bar"})
     assert response.status_code == 200
     assert response.ok
-    assert response.json()["method"] == "GET"
-    assert response.json()["path"] == "/foo?a=1;b=2"
-    assert response.json()["header"] == "bar"
+    assert _field(response, "method") == "GET"
+    assert _field(response, "path") == "/foo?a=1;b=2"
+    assert _field(response, "header") == "bar"
 
 
 def test_post(fetcher: fetch.Fetcher, server_url: str):
     response = fetcher.post(server_url + "/foo", headers={}, body={"a": [1]})
-    assert response.json()["method"] == "POST"
-    assert json.loads(response.json()["body"]) == {"a": [1]}
+    assert _field(response, "method") == "POST"
+    assert json.loads(_field(response, "body")) == {"a": [1]}
 
 
 def test_error_status(fetcher: fetch.Fetcher, server_url: str):
@@ -162,7 +166,7 @@ def test_error_status(fetcher: fetch.Fetcher, server_url: str):
 
 def test_large_response(fetcher: fetch.Fetcher, server_url: str):
     response = fetcher.get(server_url + "/large", headers={})
-    assert len(response.json()["padding"]) == 2_000_000
+    assert len(_field(response, "padding")) == 2_000_000
 
 
 def test_connection_failure(fetcher: fetch.Fetcher, server_url: str):

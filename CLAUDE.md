@@ -4,7 +4,7 @@
 
 - `poetry run pytest` is fine to run after any change.
 - Run black, flake8, isort and basedpyright only before committing, not after
-  each change.  basedpyright reports 41 pre-existing errors (as of 2026-11-27):
+  each change.  basedpyright reports 33 pre-existing errors (as of 2026-11-27):
   don't add to them.
 
 ## Pitfalls

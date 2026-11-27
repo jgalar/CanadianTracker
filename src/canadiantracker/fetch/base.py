@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import abc
-import json
+import decimal
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import TracebackType
+
+from canadiantracker import tjson
 
 DEFAULT_TIMEOUT = 30.0
 
@@ -30,9 +32,13 @@ class Response:
     def ok(self) -> bool:
         return self.status_code < 400
 
-    def json(self, **kwargs: object) -> dict:
-        """Decode the body as JSON.  `kwargs` are passed to json.loads."""
-        return json.loads(self.text, **kwargs)
+    def json(self) -> tjson.ObjVal:
+        """Decode the body as a JSON object, with floating point numbers as
+        Decimal.
+
+        Raise ValueError if the body is not JSON, and TypeError if it is not an
+        object."""
+        return tjson.loads(self.text, tjson.ObjVal, parse_float=decimal.Decimal)
 
 
 class Fetcher(abc.ABC):

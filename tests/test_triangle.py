@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from canadiantracker import fetch, triangle
+from canadiantracker import fetch, tjson, triangle
 
 
 def _search_result(**kwargs: object) -> dict:
@@ -22,8 +22,14 @@ def _search_result(**kwargs: object) -> dict:
     }
 
 
+def _product(result: dict) -> triangle.Product:
+    return triangle.Product.from_search_result(
+        tjson.wrap(result, expected_type=tjson.ObjVal)
+    )
+
+
 def test_single_sku_search_result():
-    product = triangle.Product.from_search_result(_search_result())
+    product = _product(_search_result())
     assert product.is_multi_sku is False
     assert product.sku
     assert product.sku.code == "7654321"
@@ -43,14 +49,14 @@ def test_single_sku_search_result():
     ],
 )
 def test_search_result_without_sku(fields: dict):
-    product = triangle.Product.from_search_result(_search_result(**fields))
+    product = _product(_search_result(**fields))
     assert product.sku is None
     assert product.price is None
 
 
 def test_search_result_without_price():
     result = _search_result(currentPrice={"value": None})
-    product = triangle.Product.from_search_result(result)
+    product = _product(result)
     assert product.sku
     assert product.price is None
 
@@ -229,7 +235,7 @@ def test_balloon_bouquet_search_result():
     result = _search_result(
         code="1234567Q", skuId="765-4321-B", extraInfo=[{"skuId": "7654321B"}]
     )
-    product = triangle.Product.from_search_result(result)
+    product = _product(result)
     assert product.sku
     assert product.sku.code == "7654321B"
     assert product.price == decimal.Decimal("49.99")

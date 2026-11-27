@@ -16,6 +16,7 @@ from pathlib import Path
 import websockets.exceptions
 import websockets.sync.client
 
+from canadiantracker import tjson
 from canadiantracker.fetch.base import (
     DEFAULT_TIMEOUT,
     Fetcher,
@@ -77,7 +78,7 @@ class _CdpConnection:
         params: dict | None = None,
         session_id: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
-    ) -> dict:
+    ) -> tjson.ObjVal:
         """Call a CDP method and return its result."""
         self._last_id += 1
         message: dict = {"id": self._last_id, "method": method, "params": params or {}}
@@ -91,8 +92,11 @@ class _CdpConnection:
             # Skip events, and replies to calls we gave up on.
             while True:
                 remaining = max(deadline - time.monotonic(), 0)
-                reply = json.loads(self._websocket.recv(timeout=remaining))
-                if reply.get("id") == self._last_id:
+                data = self._websocket.recv(timeout=remaining, decode=True)
+                reply = tjson.loads(data, tjson.ObjVal)
+                # Events don't have an ID.
+                reply_id = reply.opt_at("id", tjson.IntVal)
+                if reply_id is not None and reply_id.val == self._last_id:
                     break
         except TimeoutError as e:
             raise FetchError(f"Timeout waiting for the reply to {method}") from e
@@ -100,9 +104,10 @@ class _CdpConnection:
             raise FetchError(f"Lost the connection to Chromium: {e}") from e
 
         if "error" in reply:
-            raise FetchError(f"{method} failed: {reply['error']['message']}")
+            error = reply.at("error", tjson.ObjVal).at("message", tjson.StrVal)
+            raise FetchError(f"{method} failed: {error}")
 
-        return reply["result"]
+        return reply.at("result", tjson.ObjVal)
 
     def close(self):
         self._websocket.close()
@@ -190,10 +195,18 @@ class ChromiumFetcher(Fetcher):
             self.close()
             raise
 
-        return Response(result["status"], result["text"])
+        # Value returned by _FETCH_FUNCTION.
+        assert isinstance(result, tjson.ObjVal)
+        return Response(
+            result.at("status", tjson.IntVal).val,
+            result.at("text", tjson.StrVal).val,
+        )
 
-    def _evaluate(self, expression: str, timeout: float = DEFAULT_TIMEOUT) -> object:
-        """Evaluate a JavaScript expression in the page and return its value."""
+    def _evaluate(
+        self, expression: str, timeout: float = DEFAULT_TIMEOUT
+    ) -> tjson.Val | None:
+        """Evaluate a JavaScript expression in the page and return its value, or
+        None if it has none."""
         assert self._connection is not None
         reply = self._connection.call(
             "Runtime.evaluate",
@@ -203,13 +216,18 @@ class ChromiumFetcher(Fetcher):
         )
 
         if "exceptionDetails" in reply:
-            details = reply["exceptionDetails"]
-            description = details.get("exception", {}).get("description")
+            details = reply.at("exceptionDetails", tjson.ObjVal)
+            description = None
+            exception = details.opt_at("exception", tjson.ObjVal)
+            if exception is not None:
+                description = exception.opt_at("description", tjson.StrVal)
+
+            text = description or details.at("text", tjson.StrVal)
             # Only keep the message, not the JavaScript stack trace.
-            message = (description or details["text"]).splitlines()[0]
+            message = text.val.splitlines()[0]
             raise FetchError(f"Request failed: {message}")
 
-        return reply["result"].get("value")
+        return reply.at("result", tjson.ObjVal).get("value")
 
     def _open_site(self):
         """Connect to the browser and open a tab on the retailer's site.
@@ -221,12 +239,12 @@ class ChromiumFetcher(Fetcher):
             target = self._connection.call(
                 "Target.createTarget", {"url": "about:blank"}
             )
-            self._target_id = target["targetId"]
+            self._target_id = target.at("targetId", tjson.StrVal).val
             session = self._connection.call(
                 "Target.attachToTarget",
                 {"targetId": self._target_id, "flatten": True},
             )
-            self._session_id = session["sessionId"]
+            self._session_id = session.at("sessionId", tjson.StrVal).val
 
             result = self._connection.call(
                 "Page.navigate",
@@ -235,9 +253,8 @@ class ChromiumFetcher(Fetcher):
                 timeout=_PAGE_LOAD_TIMEOUT,
             )
             if "errorText" in result:
-                raise FetchError(
-                    f"Failed to load {self._site_url}: {result['errorText']}"
-                )
+                error = result.at("errorText", tjson.StrVal)
+                raise FetchError(f"Failed to load {self._site_url}: {error}")
 
             self._wait_for_page()
         except FetchError:
@@ -250,7 +267,8 @@ class ChromiumFetcher(Fetcher):
 
         while time.monotonic() < deadline:
             try:
-                if self._evaluate(loaded):
+                value = self._evaluate(loaded)
+                if isinstance(value, tjson.BoolVal) and value.val:
                     return
             except FetchError as e:
                 # Happens if the page is being replaced as we evaluate.
