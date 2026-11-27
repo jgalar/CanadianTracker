@@ -3,7 +3,7 @@ import re
 
 import click
 
-from canadiantracker import triangle
+from canadiantracker import storage, triangle
 from canadiantracker.cli import utils
 
 logger = logging.getLogger(__name__)
@@ -135,36 +135,64 @@ def scrape_products(
     except triangle.UnknownCategoryError as e:
         raise click.ClickException(str(e)) from e
 
-    for index, product in enumerate(inventory, start=1):
-        click.echo(f"  [{index}] {product.code} {product.name}")
+    # Products that could not be added, by code: a product can be listed in
+    # several categories.
+    failures: dict[str, str] = {}
 
-        try:
-            entry = repository.add_product(
-                product.code,
-                product.name,
-                product.is_in_clearance,
-                product.url,
-                product.is_multi_sku,
-            )
-        except ValueError as e:
-            logging.warning(
-                f"Failed to add product: code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
-            )
-            continue
+    # Print the summary even if interrupted.
+    try:
+        for index, product in enumerate(inventory, start=1):
+            click.echo(f"  [{index}] {product.code} {product.name}")
+            _add_product(repository, product, failures)
+    finally:
+        _print_failures(failures)
 
-        if product.sku is None:
-            continue
 
-        repository.add_sku(entry, product.sku.code, product.sku.formatted_code)
+def _add_product(
+    repository: storage.ProductRepository,
+    product: triangle.Product,
+    failures: dict[str, str],
+):
+    """Add a product found when listing a category, as well as its SKU and price
+    if known.  Record in `failures` if it can't be added."""
+    try:
+        entry = repository.add_product(
+            product.code,
+            product.name,
+            product.is_in_clearance,
+            product.url,
+            product.is_multi_sku,
+        )
+    except ValueError as e:
+        message = (
+            f"code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
+        )
+        logging.warning(f"Failed to add product: {message}")
+        failures[product.code] = message
+        return
 
-        if product.price is not None:
-            repository.add_product_price_sample(
-                product.sku.code,
-                product.price,
-                product.in_promo,
-                product.raw_payload,
-                discard_equal=True,
-            )
+    if product.sku is None:
+        return
+
+    repository.add_sku(entry, product.sku.code, product.sku.formatted_code)
+
+    if product.price is not None:
+        repository.add_product_price_sample(
+            product.sku.code,
+            product.price,
+            product.in_promo,
+            product.raw_payload,
+            discard_equal=True,
+        )
+
+
+def _print_failures(failures: dict[str, str]):
+    if not failures:
+        return
+
+    click.echo(f"\nFailed to add {len(failures)} product(s):")
+    for message in failures.values():
+        click.echo(f"  {message}")
 
 
 @cli.command(name="skus", short_help="fetch product SKUs")
