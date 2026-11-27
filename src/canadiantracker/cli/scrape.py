@@ -165,6 +165,9 @@ def scrape_products(
 def scrape_skus(db_path: str, products: str | None):
     """
     Fetch product SKUs.
+
+    Single-SKU products whose SKU is already known are skipped, unless selected
+    with --products.
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
@@ -172,7 +175,11 @@ def scrape_skus(db_path: str, products: str | None):
     if products is not None:
         products_list = products.split(",")
 
-    products_query = repository.products(codes=products_list)
+    if products_list is None:
+        products_query = repository.products_needing_sku_scrape()
+    else:
+        products_query = repository.products(codes=products_list)
+
     count = products_query.count()
 
     fetcher = utils.get_fetcher()
