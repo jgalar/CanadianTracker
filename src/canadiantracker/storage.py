@@ -9,6 +9,8 @@ import sqlite3
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import alembic.command
+import alembic.config
 import sqlalchemy
 from sqlalchemy import event, func, orm
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
@@ -221,6 +223,14 @@ class InvalidDatabaseRevisionException(Exception):
         self._msg = msg
 
 
+class DatabaseUpgradeException(Exception):
+    """Raised when the database can't be initialized or upgraded."""
+
+    def __init__(self, msg: str):
+        super().__init__(f"Failed to upgrade database: {msg}")
+        self._msg = msg
+
+
 def _validate_product_code_format(product_code: str):
     """Validate that the given product code is in the expected format.
 
@@ -235,6 +245,87 @@ def _set_wal_mode(
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.close()
+
+
+def _disable_driver_transactions(
+    dbapi_connection: sqlite3.Connection, connection_record: _ConnectionRecord
+):
+    # By default, the sqlite3 module does not open a transaction before DDL
+    # statements, which would then be committed immediately.  Disable its
+    # transaction handling, BEGIN is emitted by _begin_transaction.
+    dbapi_connection.isolation_level = None
+
+
+def _begin_transaction(connection: sqlalchemy.Connection):
+    # IMMEDIATE takes the write lock right away, so that no other process can
+    # modify the database while it is being upgraded.
+    connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def _is_up_to_date(engine: sqlalchemy.Engine) -> bool:
+    """Return whether the database is at the expected revision.
+
+    Return False if the database is empty or at some other revision.  Raise
+    DatabaseUpgradeException if it contains tables but no revision."""
+    with engine.connect() as connection:
+        tables = sqlalchemy.inspect(connection).get_table_names()
+        if not tables:
+            return False
+
+        revs = []
+        if _AlembicRevision.__tablename__ in tables:
+            query = sqlalchemy.select(_AlembicRevision.version_num)
+            revs = connection.execute(query).scalars().all()
+
+        if not revs:
+            raise DatabaseUpgradeException(
+                "database is not empty, but has no alembic revision"
+            )
+
+        return revs == [ProductRepository.ALEMBIC_REVISION]
+
+
+def upgrade_database(path: str):
+    """Bring the database at `path` to the expected revision.
+
+    The database is created if it does not exist.  All migrations are applied in
+    a single transaction: on failure, raise DatabaseUpgradeException and leave
+    the database as it was."""
+    path = os.path.abspath(path)
+    existed = os.path.exists(path)
+    engine = sqlalchemy.create_engine("sqlite:///" + path)
+    event.listen(engine, "connect", _disable_driver_transactions)
+    event.listen(engine, "begin", _begin_transaction)
+    success = False
+
+    try:
+        if not _is_up_to_date(engine):
+            logger.info(
+                "%s database %s", "Upgrading" if existed else "Initializing", path
+            )
+            config = alembic.config.Config()
+            config.set_main_option("script_location", "canadiantracker:migrations")
+
+            with engine.begin() as connection:
+                config.attributes["connection"] = connection
+                alembic.command.upgrade(config, ProductRepository.ALEMBIC_REVISION)
+
+        success = True
+    except DatabaseUpgradeException:
+        raise
+    except Exception as e:
+        raise DatabaseUpgradeException(str(e)) from e
+    finally:
+        engine.dispose()
+
+        # Don't leave behind the empty file created by a failed initialization.
+        if (
+            not success
+            and not existed
+            and os.path.exists(path)
+            and os.path.getsize(path) == 0
+        ):
+            os.remove(path)
 
 
 class ProductRepository:

@@ -105,9 +105,7 @@ def scrape_products(
     if opt_category_levels is not None:
         category_levels = [int(x) for x in opt_category_levels.split(",")]
 
-    repository = cli_utils.get_product_repository_from_sqlite_file_check_version(
-        db_path
-    )
+    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     inventory = triangle.ProductInventory(
         category_levels_to_scrape=category_levels,
         dev_max_categories=dev_max_categories,
@@ -156,9 +154,7 @@ def scrape_products(
     help="Comma-separated list of product codes to scrape SKUs for",
 )
 def scrape_skus(db_path: str, products: str | None):
-    repository = cli_utils.get_product_repository_from_sqlite_file_check_version(
-        db_path
-    )
+    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
     products_list: list[str] | None = None
     if products is not None:
@@ -218,9 +214,7 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     """
     Fetch current product prices.
     """
-    repository = cli_utils.get_product_repository_from_sqlite_file_check_version(
-        db_path
-    )
+    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
     progress_bar_settings = {
         "label": "Scraping prices",
@@ -259,9 +253,7 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     help="Path to sqlite db instance",
 )
 def prune_samples(db_path: str):
-    repository = cli_utils.get_product_repository_from_sqlite_file_check_version(
-        db_path
-    )
+    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     n_deleted = 0
     should_quit = False
 

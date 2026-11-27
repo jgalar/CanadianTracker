@@ -1,14 +1,12 @@
 import os
 import os.path
+import sqlite3
 
+import alembic.command
+import alembic.config
 import pytest
 import sqlalchemy
 
-import alembic.config
-import alembic.context
-import alembic.environment
-import alembic.migration
-import alembic.script
 from canadiantracker import storage
 
 
@@ -17,43 +15,7 @@ from canadiantracker import storage
 @pytest.fixture
 def repository(tmp_path: str) -> storage.ProductRepository:
     sqlite_db_path = os.path.join(tmp_path, "inventory.db")
-    engine = sqlalchemy.create_engine(f"sqlite:///{sqlite_db_path}")
-    conn = engine.connect()
-    config = alembic.config.Config()
-
-    # This assumes that pytest is ran from the repository's root.  Not ideal,
-    # but that's a start.
-    config.set_main_option("script_location", os.path.join(os.getcwd(), "alembic"))
-    script = alembic.script.ScriptDirectory.from_config(config)
-
-    def do_upgrade(
-        heads: tuple[str, ...] | tuple[()], mc: alembic.migration.MigrationContext
-    ) -> list[alembic.migration.MigrationStep]:
-        assert mc.script
-        rev_scripts = reversed(
-            list(
-                mc.script.iterate_revisions(
-                    lower="base",
-                    upper=storage.ProductRepository.ALEMBIC_REVISION,
-                )
-            )
-        )
-
-        return [
-            alembic.migration.MigrationStep.upgrade_from_script(
-                mc.script.revision_map, x
-            )
-            for x in rev_scripts
-        ]
-
-    with alembic.environment.EnvironmentContext(
-        config,
-        script,
-        fn=do_upgrade,
-        destination_rev=storage.ProductRepository.ALEMBIC_REVISION,
-    ) as ec:
-        ec.configure(connection=conn)
-        ec.run_migrations()
+    storage.upgrade_database(sqlite_db_path)
 
     return storage.ProductRepository(sqlite_db_path)
 
@@ -104,3 +66,95 @@ def test_get_product_by_code(repository: storage.ProductRepository):
 def test_get_product_by_code_wrong_code_format(repository: storage.ProductRepository):
     with pytest.raises(ValueError):
         repository.get_product_by_code("1234567p")
+
+
+# Create a database at an old revision, containing one product.
+def create_old_database(path: str, sku: str):
+    engine = sqlalchemy.create_engine(f"sqlite:///{path}")
+    config = alembic.config.Config()
+    config.set_main_option("script_location", "canadiantracker:migrations")
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        alembic.command.upgrade(config, "4e2a96338a6c")
+        connection.execute(
+            sqlalchemy.text(
+                "INSERT INTO products_static (name, code, sku) "
+                "VALUES ('Hello', '1234567P', :sku)"
+            ),
+            {"sku": sku},
+        )
+
+    engine.dispose()
+
+
+def dump_database(path: str) -> list[str]:
+    connection = sqlite3.connect(path)
+    dump = list(connection.iterdump())
+    connection.close()
+    return dump
+
+
+def test_upgrade_old_database(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    create_old_database(path, "123-4567-8")
+
+    storage.upgrade_database(path)
+
+    repository = storage.ProductRepository(path)
+    assert [s.code for s in repository.skus] == ["1234567"]
+
+
+# Fail in a late migration, after earlier ones have modified the database.
+def test_late_migration_failure_is_rolled_back(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    create_old_database(path, "123-4567-8")
+    # The "add index to samples" migration fails if this name is taken.
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE ix_samples_sku_index (x)")
+    connection.close()
+    before = dump_database(path)
+
+    with pytest.raises(storage.DatabaseUpgradeException, match="ix_samples"):
+        storage.upgrade_database(path)
+
+    assert dump_database(path) == before
+
+
+def test_failed_migration_is_rolled_back(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    # This SKU format makes the "add skus table" migration raise.
+    create_old_database(path, "garbage")
+    with open(path, "rb") as f:
+        before = f.read()
+
+    with pytest.raises(storage.DatabaseUpgradeException):
+        storage.upgrade_database(path)
+
+    with open(path, "rb") as f:
+        assert f.read() == before
+
+
+def test_failed_initialization_leaves_no_file(
+    tmp_path: str, monkeypatch: pytest.MonkeyPatch
+):
+    path = os.path.join(tmp_path, "inventory.db")
+    monkeypatch.setattr(storage.ProductRepository, "ALEMBIC_REVISION", "bogus")
+
+    with pytest.raises(storage.DatabaseUpgradeException):
+        storage.upgrade_database(path)
+
+    assert not os.path.exists(path)
+
+
+def test_upgrade_unrelated_database(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE unrelated (x)")
+    connection.close()
+    before = dump_database(path)
+
+    with pytest.raises(storage.DatabaseUpgradeException):
+        storage.upgrade_database(path)
+
+    assert dump_database(path) == before
