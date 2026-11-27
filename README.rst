@@ -82,6 +82,9 @@ of all those under it:
 
 A category selected several times is only listed once.
 
+The pages of all selected categories are counted first, with one request per
+category, so that the progress of the scrape can be shown.
+
 The retailer's API sometimes returns a page lacking products.  Such a page is
 requested again a few times, and reported at the end of the run if still
 incomplete.  The last page of a category is not checked.
