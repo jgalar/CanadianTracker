@@ -276,12 +276,20 @@ def test_incomplete_page(
 
     monkeypatch.setattr(triangle, "request_category_products", products)
     reported = []
+    stats = triangle.ListingStats()
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
         category_selectors=["C"],
         on_incomplete_page=lambda *args: reported.append(args),
+        stats=stats,
     )
     assert len(list(inventory)) == expected_products
     assert requests == expected_requests
     assert reported == incomplete
+    assert stats.num_categories_listed == 1
+    assert stats.num_pages_listed == stats.num_pages == 2
+    assert stats.num_incomplete_pages == len(incomplete)
+    # The category tree is requested, then each page.
+    assert stats.num_requests == 1 + len(expected_requests)
+    assert stats.num_repeated_requests == len(expected_requests) - 2

@@ -2,9 +2,10 @@ import logging
 import re
 
 import click
+import sqlalchemy.exc
 
 from canadiantracker import storage, triangle
-from canadiantracker.cli import utils
+from canadiantracker.cli import scrape_summary, utils
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,8 @@ def scrape_products(
     Example: DC0000001 'DC0000001/**' selects a category and all those under it.
 
     For products having a single SKU, also record that SKU and its price.
+
+    A summary is shown at the end, even if the scrape is interrupted.
     """
     if categories and category_levels is not None:
         raise click.UsageError(
@@ -129,6 +132,7 @@ def scrape_products(
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     incomplete_pages: list[str] = []
+    summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(),
@@ -142,6 +146,7 @@ def scrape_products(
             on_page_count=_print_page_count,
             on_page=_print_page_progress,
             category_selectors=categories or None,
+            stats=summary.listing,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
                     f"category {name}, page {page}/{num_pages}: "
@@ -157,15 +162,39 @@ def scrape_products(
     failures: dict[str, str] = {}
 
     # Print the summary even if interrupted.
+    outcome = "failed"
     try:
         for index, product in enumerate(inventory, start=1):
+            summary.num_entries = index
             click.echo(f"  [{index}] {product.code} {product.name}")
-            _add_product(repository, product, failures)
+            _add_product(repository, product, failures, summary)
+        outcome = "completed"
+    except KeyboardInterrupt:
+        outcome = "interrupted"
+        raise
     finally:
-        _print_summary(f"{len(incomplete_pages)} incomplete page(s)", incomplete_pages)
-        _print_summary(
+        _print_problems(f"{len(incomplete_pages)} incomplete page(s)", incomplete_pages)
+        _print_problems(
             f"Failed to add {len(failures)} product(s)", list(failures.values())
         )
+        _print_summary(repository, summary, outcome)
+
+
+def _print_summary(
+    repository: storage.ProductRepository,
+    summary: scrape_summary.ProductsSummary,
+    outcome: str,
+):
+    try:
+        counts = repository.counts()
+    except sqlalchemy.exc.SQLAlchemyError as e:
+        # The error which ended the scrape can leave the database unusable.
+        logger.warning(f"Failed to count the database entries: {e}")
+        counts = None
+
+    click.echo()
+    for line in summary.format(outcome, counts):
+        click.echo(line)
 
 
 def _print_categories(categories: list[tuple[str, int]]):
@@ -193,11 +222,12 @@ def _add_product(
     repository: storage.ProductRepository,
     product: triangle.Product,
     failures: dict[str, str],
+    summary: scrape_summary.ProductsSummary,
 ):
     """Add a product found when listing a category, as well as its SKU and price
     if known.  Record in `failures` if it can't be added."""
     try:
-        entry = repository.add_product(
+        result = repository.add_product(
             product.code,
             product.name,
             product.is_in_clearance,
@@ -210,24 +240,31 @@ def _add_product(
         )
         logging.warning(f"Failed to add product: {message}")
         failures[product.code] = message
+        summary.add_failure(product)
         return
+
+    summary.add_product(product, result)
 
     if product.sku is None:
         return
 
-    repository.add_sku(entry, product.sku.code, product.sku.formatted_code)
+    sku_result = repository.add_sku(
+        result.product, product.sku.code, product.sku.formatted_code
+    )
+    summary.add_sku(product.sku.code, sku_result)
 
     if product.price is not None:
-        repository.add_product_price_sample(
+        price_result = repository.add_product_price_sample(
             product.sku.code,
             product.price,
             product.in_promo,
             product.raw_payload,
             discard_equal=True,
         )
+        summary.add_price(product, price_result)
 
 
-def _print_summary(title: str, problems: list[str]):
+def _print_problems(title: str, problems: list[str]):
     """Print the list of the problems of a kind, if there are any."""
     if not problems:
         return
