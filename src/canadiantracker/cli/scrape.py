@@ -126,8 +126,9 @@ def scrape_products(
             ),
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
-            on_category_start=lambda name: click.echo(
-                f"Fetching products from category {name}"
+            on_page=lambda name, level, page, num_pages: click.echo(
+                f"Products from category {name} "
+                f"(level {level}, page {page}/{num_pages})"
             ),
             category_ids=category_ids or None,
         )
