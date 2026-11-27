@@ -185,7 +185,7 @@ def scrape_skus(db_path: str, products: str | None):
 )
 @click.option(
     "--discard-equal",
-    help="Discard the previous last samples when equal to new samples",
+    help="Discard the previous sample when it is not needed to record price changes",
     is_flag=True,
     show_default=True,
     default=True,

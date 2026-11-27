@@ -1,3 +1,4 @@
+import decimal
 import os
 import os.path
 import sqlite3
@@ -158,3 +159,31 @@ def test_upgrade_unrelated_database(tmp_path: str):
         storage.upgrade_database(path)
 
     assert dump_database(path) == before
+
+
+@pytest.mark.parametrize(
+    "prices, kept",
+    [
+        # The start of each price interval and the latest sample are kept.
+        ([1], [0]),
+        ([1, 1], [0, 1]),
+        ([1, 1, 1, 1], [0, 3]),
+        ([1, 2, 2, 2, 1], [0, 1, 3, 4]),
+    ],
+)
+def test_discard_equal_samples(
+    repository: storage.ProductRepository, prices: list[int], kept: list[int]
+):
+    repository.add_product("1234567P", "Hello", False, "/foo")
+    product = repository.get_product_by_code("1234567P")
+    assert product
+    repository.add_sku(product, "1234567", "123-4567-8")
+
+    for index, price in enumerate(prices):
+        # Use the payload to identify the samples.
+        repository.add_product_price_sample(
+            "1234567", decimal.Decimal(price), False, str(index), discard_equal=True
+        )
+
+    samples = sorted(repository.samples, key=lambda s: s.sample_time)
+    assert [s.raw_payload for s in samples] == [str(i) for i in kept]
