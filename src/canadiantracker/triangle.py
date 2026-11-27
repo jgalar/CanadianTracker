@@ -113,6 +113,71 @@ _base_headers = {
 }
 
 
+def request_categories() -> Response:
+    """Request the category tree."""
+    return _run_async(
+        _async_get(
+            "https://apim.canadiantire.ca/v1/category/api/v1/categories",
+            headers=_base_headers,
+            params={"lang": "en_CA"},
+            impersonate="chrome136",
+        )
+    )
+
+
+def request_category_products(
+    category_id: str, category_level: int, page_number: int = 1
+) -> Response:
+    """Request one page of the products of a category."""
+    return _run_async(
+        _async_get(
+            f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-{category_level}&q1={category_id}&experience=category;count=48;page={page_number}",
+            headers=_base_headers,
+            impersonate="chrome136",
+        )
+    )
+
+
+def request_product_family(product_code: str) -> Response:
+    """Request the description of a product, including its SKUs."""
+    headers = _base_headers.copy()
+    return _run_async(
+        _async_get(
+            f"https://apim.canadiantire.ca/v1/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
+            headers=headers,
+            timeout=10,
+            impersonate="chrome136",
+        )
+    )
+
+
+def request_price_availability(sku_codes: Sequence[str]) -> Response:
+    """Request the price and availability of some SKUs (at most 50)."""
+    url = "https://apim.canadiantire.ca/v1/product/api/v1/product/sku/PriceAvailability/?lang=en_CA&storeId=64"
+    headers = _base_headers.copy()
+    headers["content-type"] = "application/json"
+
+    body = {
+        "skus": [
+            {
+                "code": sku_code,
+                "lowStockThreshold": 0,
+            }
+            for sku_code in sku_codes
+        ]
+    }
+
+    return _run_async(
+        _async_post(
+            url,
+            headers=headers,
+            json=body,
+            timeout=10,
+            impersonate="chrome136",
+        )
+    )
+
+
 class Product:
     """A product returned by the Triangle API."""
 
@@ -242,14 +307,7 @@ class ProductInventory(Iterable):
 
     def _fetch_categories(self) -> _ProductCategories:
         """Fetch the list of categories, create some objects out of it."""
-        response = _run_async(
-            _async_get(
-                "https://apim.canadiantire.ca/v1/category/api/v1/categories",
-                headers=_base_headers,
-                params={"lang": "en_CA"},
-                impersonate="chrome136",
-            )
-        )
+        response = request_categories()
 
         if response.status_code != 200:
             logger.error(response.text)
@@ -268,19 +326,6 @@ class ProductInventory(Iterable):
 
         categories = _handle_categories(response.json()["categories"])
         return _ProductCategories(categories)
-
-    @staticmethod
-    def _request_page(
-        cat: _ProductCategory, cat_level: int, page_number: int = 1
-    ) -> Response:
-        """Fetch one page of products."""
-        return _run_async(
-            _async_get(
-                f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-{cat_level}&q1={cat.id}&experience=category;count=48;page={page_number}",
-                headers=_base_headers,
-                impersonate="chrome136",
-            )
-        )
 
     def __iter__(self) -> Iterator[Product]:
         num_categories_scraped = 0
@@ -305,8 +350,8 @@ class ProductInventory(Iterable):
                     f"Fetching listing of category {cat.full_name} (page {page}/{num_pages})"
                 )
                 try:
-                    response = ProductInventory._request_page(
-                        cat, level, page_number=page
+                    response = request_category_products(
+                        cat.id, level, page_number=page
                     )
                 except Exception as e:
                     logger.warning(f"Page request failed with exception: {e}")
@@ -359,22 +404,9 @@ class SkusInventory(Iterable):
     def __init__(self, product_code: str):
         self._product_code = product_code
 
-    @staticmethod
-    def _request_page(product_code: str) -> Response:
-        """Fetch one product page."""
-        headers = _base_headers.copy()
-        return _run_async(
-            _async_get(
-                f"https://apim.canadiantire.ca/v1/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
-                headers=headers,
-                timeout=10,
-                impersonate="chrome136",
-            )
-        )
-
     def __iter__(self):
         for ntry in range(5):
-            resp = SkusInventory._request_page(self._product_code)
+            resp = request_product_family(self._product_code)
             if resp.status_code == 404:
                 raise NoSuchProductException
             if resp.status_code not in (200, 206):
@@ -429,33 +461,11 @@ class PriceFetcher(Iterable):
     @staticmethod
     def _request_price_infos(sku_codes: Sequence[str]) -> Response:
         for ntry in range(5):
-            url = "https://apim.canadiantire.ca/v1/product/api/v1/product/sku/PriceAvailability/?lang=en_CA&storeId=64"
-            headers = _base_headers.copy()
-            headers["content-type"] = "application/json"
-
-            body = {
-                "skus": [
-                    {
-                        "code": sku_code,
-                        "lowStockThreshold": 0,
-                    }
-                    for sku_code in sku_codes
-                ]
-            }
-
             logger.debug(
                 f"Sending batched price info query request: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}"
             )
             try:
-                response = _run_async(
-                    _async_post(
-                        url,
-                        headers=headers,
-                        json=body,
-                        timeout=10,
-                        impersonate="chrome136",
-                    )
-                )
+                response = request_price_availability(sku_codes)
             except Exception as e:
                 logger.warning(
                     f"Batched price info query request failed with exception: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}, exception={e}"
