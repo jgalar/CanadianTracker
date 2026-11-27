@@ -7,8 +7,9 @@ import logging
 import os
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 import alembic.command
 import alembic.config
@@ -38,6 +39,8 @@ class DatabaseCounts:
     products: int
     skus: int
     samples: int
+    categories: int
+    product_categories: int
 
 
 @dataclass
@@ -67,6 +70,42 @@ class PriceSampleAddResult:
     previous_price: decimal.Decimal | None
     # Whether that sample was removed, being redundant.
     discarded_previous: bool
+
+
+class CategoryInfo(Protocol):
+    """A category of the retailer's category tree, to be recorded."""
+
+    @property
+    def id(self) -> str:
+        """ID given by the retailer."""
+        ...
+
+    @property
+    def name(self) -> str:
+        """Name of the category."""
+        ...
+
+    @property
+    def url(self) -> str | None:
+        """Page of the category, if known."""
+        ...
+
+    @property
+    def parent_id(self) -> str | None:
+        """ID of the parent, None at the top level."""
+        ...
+
+
+@dataclass
+class CategorySyncResult:
+    """What ProductRepository.sync_categories did."""
+
+    num_added: int = 0
+    num_renamed: int = 0
+    num_moved: int = 0
+    # Categories of the database which are not in the tree, no longer or since
+    # some earlier synchronization.
+    num_absent: int = 0
 
 
 class _Base(orm.DeclarativeBase):
@@ -104,6 +143,9 @@ class _StorageProduct(_Base):
     is_multi_sku: Mapped[bool | None]
 
     skus: Mapped[list[_StorageSku]] = relationship(back_populates="product")
+    category_links: Mapped[list[_StorageProductCategory]] = relationship(
+        back_populates="product"
+    )
 
     def __init__(
         self,
@@ -270,6 +312,53 @@ class _StorageProductSample(_Base):
         )
 
 
+class _StorageCategory(_Base):
+    """A category of the retailer's category tree.
+
+    Categories which disappear from the tree are kept: those currently in it are
+    the ones having the latest `last_seen` time."""
+
+    __tablename__ = "categories"
+
+    index: Mapped[int] = mapped_column(primary_key=True)
+    # ID given by the retailer.
+    id: Mapped[str] = mapped_column(unique=True)
+    name: Mapped[str]
+    # None for a top level category.
+    parent_index: Mapped[int | None] = mapped_column(
+        sqlalchemy.ForeignKey("categories.index")
+    )
+    url: Mapped[str | None]
+    first_seen: Mapped[datetime.datetime]
+    last_seen: Mapped[datetime.datetime]
+
+    parent: Mapped[_StorageCategory | None] = relationship(remote_side=[index])
+
+    def __repr__(self) -> str:
+        return f"_StorageCategory(id={self.id}, name={self.name})"
+
+
+class _StorageProductCategory(_Base):
+    """The observation of a product in the listing of a category.
+
+    The ancestors of that category are not implied to have been observed, nor is
+    the product known to still be in the category after `last_seen`."""
+
+    __tablename__ = "product_categories"
+
+    product_index: Mapped[int] = mapped_column(
+        sqlalchemy.ForeignKey("products_static.index"), primary_key=True
+    )
+    category_index: Mapped[int] = mapped_column(
+        sqlalchemy.ForeignKey("categories.index"), primary_key=True, index=True
+    )
+    first_seen: Mapped[datetime.datetime]
+    last_seen: Mapped[datetime.datetime]
+
+    product: Mapped[_StorageProduct] = relationship(back_populates="category_links")
+    category: Mapped[_StorageCategory] = relationship()
+
+
 class InvalidDatabaseRevisionException(Exception):
     """Raised when the database schema version doesn't match the expected revision."""
 
@@ -397,7 +486,7 @@ def upgrade_database(path: str):
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "b7e2f4a91c35"
+    ALEMBIC_REVISION = "c3a9d5e17f42"
 
     def __init__(self, path: str):
         db_url = "sqlite:///" + os.path.abspath(path)
@@ -447,6 +536,10 @@ class ProductRepository:
         return self._session.query(_StorageSku)
 
     @property
+    def categories(self) -> orm.Query[_StorageCategory]:
+        return self._session.query(_StorageCategory)
+
+    @property
     def samples(self) -> orm.Query[_StorageProductSample]:
         # Use "yield_per" to prevent SQLAlchemy from instantiting objects for
         # all samples at once.
@@ -471,6 +564,8 @@ class ProductRepository:
             products=self.products().count(),
             skus=self.skus.count(),
             samples=self._session.query(_StorageProductSample).count(),
+            categories=self.categories.count(),
+            product_categories=self._session.query(_StorageProductCategory).count(),
         )
 
     def products_needing_sku_scrape(self) -> orm.Query[_StorageProduct]:
@@ -627,6 +722,72 @@ class ProductRepository:
         )
         self._session.add(new_sample)
         return PriceSampleAddResult(previous_price, discarded_previous=redundant)
+
+    def sync_categories(self, categories: Iterable[CategoryInfo]) -> CategorySyncResult:
+        """Record the category tree.  `categories` must contain all of it, parents
+        coming before their subcategories."""
+        now = datetime.datetime.now()
+        result = CategorySyncResult()
+        entries = {entry.id: entry for entry in self.categories}
+        seen_ids: set[str] = set()
+
+        for category in categories:
+            parent = None
+            if category.parent_id is not None:
+                parent = entries[category.parent_id]
+
+            entry = entries.get(category.id)
+            if entry is None:
+                entry = _StorageCategory(
+                    id=category.id,
+                    name=category.name,
+                    parent=parent,
+                    url=category.url,
+                    first_seen=now,
+                    last_seen=now,
+                )
+                self._session.add(entry)
+                entries[category.id] = entry
+                result.num_added += 1
+            else:
+                if entry.name != category.name:
+                    entry.name = category.name
+                    result.num_renamed += 1
+
+                if entry.parent is not parent:
+                    entry.parent = parent
+                    result.num_moved += 1
+
+                entry.url = category.url
+                entry.last_seen = now
+
+            seen_ids.add(category.id)
+
+        result.num_absent = len(entries.keys() - seen_ids)
+        return result
+
+    def add_product_category(self, product: _StorageProduct, category_id: str) -> bool:
+        """Record that a product was listed in a category, which must be known.
+
+        Return whether this is the first time."""
+        category = self.categories.filter(_StorageCategory.id == category_id).one()
+        now = datetime.datetime.now()
+        link = (
+            self._session.query(_StorageProductCategory)
+            .filter_by(product=product, category=category)
+            .first()
+        )
+
+        if link is not None:
+            link.last_seen = now
+            return False
+
+        self._session.add(
+            _StorageProductCategory(
+                product=product, category=category, first_seen=now, last_seen=now
+            )
+        )
+        return True
 
     def delete_sample(self, sample: _StorageProductSample):
         self._session.delete(sample)

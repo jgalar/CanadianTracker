@@ -47,6 +47,13 @@ class ProductsSummary:
     # State of the database before the scrape.
     counts_before: storage.DatabaseCounts | None = None
     start_time: float = dataclasses.field(default_factory=time.monotonic)
+    category_sync: storage.CategorySyncResult = dataclasses.field(
+        default_factory=storage.CategorySyncResult
+    )
+
+    # Product code and category ID of the observed links between them.
+    product_categories: set[tuple[str, str]] = dataclasses.field(default_factory=set)
+    num_new_product_categories: int = 0
 
     # Products listed, including repeats.
     num_entries: int = 0
@@ -116,6 +123,12 @@ class ProductsSummary:
 
         if product.is_in_clearance:
             self.num_clearance_products += 1
+
+    def add_product_category(self, product_code: str, category_id: str, is_new: bool):
+        # Only the first observation can find the link to be new.
+        self.product_categories.add((product_code, category_id))
+        if is_new:
+            self.num_new_product_categories += 1
 
     def add_sku(self, code: str, result: storage.SkuAddResult):
         if result == storage.SkuAddResult.MOVED:
@@ -189,7 +202,20 @@ class ProductsSummary:
             rate = 60 * listing.num_pages_listed / duration
             lines.append(f"  Pages listed per minute: {rate:.1f}")
 
+        num_links = len(self.product_categories)
+        sync = self.category_sync
         lines += [
+            "",
+            "Category tree:",
+            f"  Added: {sync.num_added}",
+            f"  Renamed: {sync.num_renamed}",
+            f"  Moved: {sync.num_moved}",
+            f"  Recorded but absent from the tree: {sync.num_absent}",
+            "",
+            "Product categories:",
+            f"  Distinct links observed: {num_links}",
+            f"    new: {self.num_new_product_categories}",
+            f"    already known: {num_links - self.num_new_product_categories}",
             "",
             "Products:",
             f"  Entries listed: {self.num_entries}",
@@ -236,6 +262,10 @@ class ProductsSummary:
                 f"  SKUs: {counts_after.skus} ({counts_after.skus - before.skus:+})",
                 f"  Price samples: {counts_after.samples} "
                 f"({counts_after.samples - before.samples:+})",
+                f"  Categories: {counts_after.categories} "
+                f"({counts_after.categories - before.categories:+})",
+                f"  Product categories: {counts_after.product_categories} "
+                f"({counts_after.product_categories - before.product_categories:+})",
             ]
 
         return lines

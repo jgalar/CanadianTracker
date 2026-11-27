@@ -1,19 +1,39 @@
 import decimal
+import json
 import pathlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from click.testing import CliRunner
 
-from canadiantracker import triangle
+from canadiantracker import fetch, storage, triangle
 from canadiantracker.cli import cli
+
+
+def _fake_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+    products: Callable[[], Iterator[triangle.Product]],
+):
+    """Replace the inventory with one listing `products`, without categories."""
+
+    class Inventory:
+        def __init__(self, *args: object, **kwargs: object):
+            pass
+
+        def iter_categories(self) -> Iterator[storage.CategoryInfo]:
+            return iter(())
+
+        def __iter__(self) -> Iterator[triangle.Product]:
+            return products()
+
+    monkeypatch.setattr(triangle, "ProductInventory", Inventory)
 
 
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_failed_products_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, interrupt: bool
 ):
-    def inventory(*args: object, **kwargs: object) -> Iterator[triangle.Product]:
+    def inventory() -> Iterator[triangle.Product]:
         bad = triangle.Product("123X", "Bad", False, "/bad")
         yield bad
         yield triangle.Product("1234567P", "Good", False, "/good")
@@ -22,7 +42,7 @@ def test_failed_products_summary(
         if interrupt:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(triangle, "ProductInventory", inventory)
+    _fake_inventory(monkeypatch, inventory)
     db_path = str(tmp_path / "inventory.db")
     result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
 
@@ -44,14 +64,14 @@ def test_products_stats(
             "1234567P", name, False, "/p", False, sku, price, in_promo=True
         )
 
-    def inventory(*args: object, **kwargs: object) -> Iterator[triangle.Product]:
+    def inventory() -> Iterator[triangle.Product]:
         yield product(name)
         # The same product, listed in another category.
         yield product(name)
         if interrupt:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(triangle, "ProductInventory", inventory)
+    _fake_inventory(monkeypatch, inventory)
     db_path = str(tmp_path / "inventory.db")
     args = ["scrape", "products", "--db-path", db_path]
     outcome = "interrupted" if interrupt else "completed"
@@ -83,3 +103,46 @@ def test_products_stats(
     ):
         assert f"  {line}\n" in output
     assert "name: 1," in output
+
+
+def test_products_categories(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    def category(id: str, *subcategories: object) -> dict[str, object]:
+        return {"id": id, "name": id, "subcategories": list(subcategories)}
+
+    tree = {"categories": [category("A", category("B"))]}
+    listing = {
+        "pagination": {"total": 1},
+        "products": [
+            {
+                "type": "PRODUCT",
+                "code": "1234567P",
+                "title": "Hello",
+                "badges": [],
+                "url": "/foo",
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        triangle,
+        "request_categories",
+        lambda f: fetch.Response(200, json.dumps(tree)),
+    )
+    monkeypatch.setattr(
+        triangle,
+        "request_category_products",
+        lambda f, category_id, page_number: fetch.Response(200, json.dumps(listing)),
+    )
+    db_path = str(tmp_path / "inventory.db")
+    args = ["scrape", "products", "--db-path", db_path]
+
+    output = CliRunner().invoke(cli, args).output
+    assert "Distinct links observed: 2\n    new: 2\n" in output
+    assert "Product categories: 2 (+2)\n" in output
+
+    output = CliRunner().invoke(cli, args).output
+    assert "Distinct links observed: 2\n    new: 0\n" in output
+
+    repository = storage.ProductRepository(db_path)
+    product = repository.get_product_by_code("1234567P")
+    assert product
+    assert sorted(link.category.id for link in product.category_links) == ["A", "B"]

@@ -17,9 +17,16 @@ logger = logging.getLogger(__name__)
 class _ProductCategory:
     """A category in the store's product hierarchy."""
 
-    def __init__(self, id: str, name: str, subcategories: list[_ProductCategory]):
+    def __init__(
+        self,
+        id: str,
+        name: str,
+        subcategories: list[_ProductCategory],
+        url: str | None = None,
+    ):
         self._id = id
         self._name = name
+        self._url = url
         self._subcategories = subcategories
         self._parent = None
 
@@ -33,6 +40,14 @@ class _ProductCategory:
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def url(self) -> str | None:
+        return self._url
+
+    @property
+    def parent_id(self) -> str | None:
+        return self._parent.id if self._parent else None
 
     @property
     def full_name(self) -> str:
@@ -169,6 +184,7 @@ class Product:
         price: decimal.Decimal | None = None,
         in_promo: bool = False,
         raw_payload: str = "",
+        category_id: str | None = None,
     ):
         self._code = code
         self._name = name
@@ -179,10 +195,14 @@ class Product:
         self._price = price
         self._in_promo = in_promo
         self._raw_payload = raw_payload
+        self._category_id = category_id
 
     @classmethod
-    def from_search_result(cls, result: tjson.ObjVal) -> Product:
-        """Create a Product from an entry of a product search response."""
+    def from_search_result(
+        cls, result: tjson.ObjVal, category_id: str | None = None
+    ) -> Product:
+        """Create a Product from an entry of a product search response, found by
+        listing the category `category_id`."""
         multi_sku_val = result.opt_at("isMultiSku", tjson.BoolVal)
         is_multi_sku = None if multi_sku_val is None else multi_sku_val.val
         sku = None
@@ -219,6 +239,7 @@ class Product:
             price=price,
             in_promo=on_sale is not None and on_sale.val,
             raw_payload=str(result.raw),
+            category_id=category_id,
         )
 
     @property
@@ -258,6 +279,11 @@ class Product:
     @property
     def raw_payload(self) -> str:
         return self._raw_payload
+
+    @property
+    def category_id(self) -> str | None:
+        """The category in whose listing the product was found, if any."""
+        return self._category_id
 
     def __repr__(self):
         props = {
@@ -532,10 +558,12 @@ class ProductInventory(Iterable):
         def _handle_categories(raw: tjson.ArrayVal) -> list[_ProductCategory]:
             def _handle_one_category(raw: tjson.ObjVal) -> _ProductCategory:
                 subcats = _handle_categories(raw.at("subcategories", tjson.ArrayVal))
+                url = raw.opt_at("url", tjson.StrVal)
                 return _ProductCategory(
                     raw.at("id", tjson.StrVal).val,
                     raw.at("name", tjson.StrVal).val,
                     subcats,
+                    None if url is None else url.val,
                 )
 
             cats = []
@@ -548,6 +576,12 @@ class ProductInventory(Iterable):
             response.json().at("categories", tjson.ArrayVal)
         )
         return _ProductCategories(categories)
+
+    def iter_categories(self) -> Iterator[_ProductCategory]:
+        """Iterate on all the categories of the tree, selected or not, parents
+        coming before their subcategories."""
+        for category, _ in self._categories.iter_preorder():
+            yield category
 
     def _is_selected(self, category: _ProductCategory, level: int) -> bool:
         if self._category_ids is not None:
@@ -700,7 +734,7 @@ class ProductInventory(Iterable):
                 ):
                     assert product.at("type", tjson.StrVal).val == "PRODUCT"
 
-                    yield Product.from_search_result(product)
+                    yield Product.from_search_result(product, cat.id)
 
                 if (
                     self._dev_max_pages_per_category != 0
