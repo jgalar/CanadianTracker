@@ -1,9 +1,9 @@
 import json
 
 import click
-from curl_cffi.requests import Response
 
-from canadiantracker import triangle
+from canadiantracker import fetch, triangle
+from canadiantracker.cli import utils
 
 
 @click.group(name="api", short_help="explore the retailer's API")
@@ -15,7 +15,7 @@ def cli():
     """
 
 
-def dump_response(response: Response):
+def dump_response(response: fetch.Response):
     """Print the body of `response`, indented if it is JSON.
 
     Exit with an error if the response status indicates a failure."""
@@ -35,7 +35,7 @@ def categories():
     """
     Dump the category tree.
     """
-    dump_response(triangle.request_categories())
+    dump_response(triangle.request_categories(utils.get_fetcher()))
 
 
 @cli.command(name="category-products", short_help="dump the products of a category")
@@ -47,7 +47,11 @@ def category_products(page: int, category_id: str, level: int):
     Dump one page of the products of the category CATEGORY_ID, found at level
     LEVEL of the category tree (1 being the top level).
     """
-    dump_response(triangle.request_category_products(category_id, level, page))
+    dump_response(
+        triangle.request_category_products(
+            utils.get_fetcher(), category_id, level, page
+        )
+    )
 
 
 @cli.command(name="product", short_help="dump a product and its SKUs")
@@ -57,7 +61,7 @@ def product(product_code: str):
     Dump the description of the product PRODUCT_CODE (e.g. 1234567P), which
     includes its SKUs.
     """
-    dump_response(triangle.request_product_family(product_code))
+    dump_response(triangle.request_product_family(utils.get_fetcher(), product_code))
 
 
 @cli.command(name="prices", short_help="dump the price of some SKUs")
@@ -67,4 +71,4 @@ def prices(sku_codes: tuple[str, ...]):
     Dump the price and availability of the SKUs SKU_CODES (e.g. 1234567), at most
     50 at a time.
     """
-    dump_response(triangle.request_price_availability(sku_codes))
+    dump_response(triangle.request_price_availability(utils.get_fetcher(), sku_codes))

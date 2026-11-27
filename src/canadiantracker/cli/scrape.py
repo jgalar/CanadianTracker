@@ -103,6 +103,7 @@ def scrape_products(
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     inventory = triangle.ProductInventory(
+        utils.get_fetcher(),
         category_levels_to_scrape=category_levels,
         dev_max_categories=dev_max_categories,
         dev_max_pages_per_category=dev_max_pages_per_category,
@@ -152,11 +153,13 @@ def scrape_skus(db_path: str, products: str | None):
     products_query = repository.products(codes=products_list)
     count = products_query.count()
 
+    fetcher = utils.get_fetcher()
+
     for index, product in enumerate(products_query, start=1):
         click.echo(f"[{index}/{count}] {product.code} {product.name}")
 
         try:
-            for sku in triangle.SkusInventory(product.code):
+            for sku in triangle.SkusInventory(fetcher, product.code):
                 repository.add_sku(product, sku.code, sku.formatted_code)
         except triangle.NoSuchProductException:
             logger.debug(f"Product {product} no longer exists")
@@ -193,7 +196,9 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
-    price_fetcher = triangle.PriceFetcher(map(lambda s: s.code, repository.skus))
+    price_fetcher = triangle.PriceFetcher(
+        utils.get_fetcher(), map(lambda s: s.code, repository.skus)
+    )
 
     for index, info in enumerate(price_fetcher, start=1):
         # Some responses have null as the current price.
