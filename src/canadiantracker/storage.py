@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import enum
 import logging
 import os
 import re
@@ -28,6 +29,44 @@ class SkuPriceStats:
     current: int
     all_time_low: int
     all_time_high: int
+
+
+@dataclass
+class DatabaseCounts:
+    """Number of entries in a database."""
+
+    products: int
+    skus: int
+    samples: int
+
+
+@dataclass
+class ProductAddResult:
+    """What ProductRepository.add_product did."""
+
+    product: _StorageProduct
+    is_new: bool
+    # Names of the properties of an already known product that were changed.
+    updated_fields: list[str]
+
+
+class SkuAddResult(enum.Enum):
+    """What ProductRepository.add_sku did."""
+
+    NEW = enum.auto()
+    UNCHANGED = enum.auto()
+    # The SKU was associated with another product.
+    MOVED = enum.auto()
+
+
+@dataclass
+class PriceSampleAddResult:
+    """What ProductRepository.add_product_price_sample did."""
+
+    # Price of the latest sample before the new one, if any.
+    previous_price: decimal.Decimal | None
+    # Whether that sample was removed, being redundant.
+    discarded_previous: bool
 
 
 class _Base(orm.DeclarativeBase):
@@ -427,6 +466,13 @@ class ProductRepository:
             self._session.commit()
         self._session.execute(sqlalchemy.text("VACUUM"))
 
+    def counts(self) -> DatabaseCounts:
+        return DatabaseCounts(
+            products=self.products().count(),
+            skus=self.skus.count(),
+            samples=self._session.query(_StorageProductSample).count(),
+        )
+
     def products_needing_sku_scrape(self) -> orm.Query[_StorageProduct]:
         """Products whose SKUs are not known to be all present: all of them,
         except single-SKU products that have a SKU."""
@@ -472,7 +518,7 @@ class ProductRepository:
         is_in_clearance: bool,
         url: str,
         is_multi_sku: bool | None = None,
-    ) -> _StorageProduct:
+    ) -> ProductAddResult:
         """Add a product, or update it if it is already present.
 
         An `is_multi_sku` of None leaves any known value unchanged."""
@@ -484,27 +530,35 @@ class ProductRepository:
         if not entry:
             entry = _StorageProduct(name, code, is_in_clearance, url, is_multi_sku)
             self._session.add(entry)
-        else:
-            # update last listed time
-            entry.last_listed = datetime.datetime.now()
+            return ProductAddResult(entry, is_new=True, updated_fields=[])
 
-            # Update URL, name and "in clearance" status, these can change over
-            # time.
-            if entry.url != url:
-                entry.url = url
+        # update last listed time
+        entry.last_listed = datetime.datetime.now()
 
-            if entry.name != name:
-                entry.name = name
+        # Update URL, name and "in clearance" status, these can change over
+        # time.
+        updated_fields: list[str] = []
+        if entry.url != url:
+            entry.url = url
+            updated_fields.append("url")
 
-            if entry.is_in_clearance != is_in_clearance:
-                entry.is_in_clearance = is_in_clearance
+        if entry.name != name:
+            entry.name = name
+            updated_fields.append("name")
 
-            if is_multi_sku is not None:
-                entry.is_multi_sku = is_multi_sku
+        if entry.is_in_clearance != is_in_clearance:
+            entry.is_in_clearance = is_in_clearance
+            updated_fields.append("is_in_clearance")
 
-        return entry
+        if is_multi_sku is not None and entry.is_multi_sku != is_multi_sku:
+            entry.is_multi_sku = is_multi_sku
+            updated_fields.append("is_multi_sku")
 
-    def add_sku(self, product: _StorageProduct, code: str, formatted_code: str):
+        return ProductAddResult(entry, is_new=False, updated_fields=updated_fields)
+
+    def add_sku(
+        self, product: _StorageProduct, code: str, formatted_code: str
+    ) -> SkuAddResult:
         sku_entry: _StorageSku | None = (
             self._session.query(_StorageSku).filter_by(code=code).first()
         )
@@ -515,6 +569,7 @@ class ProductRepository:
             product_entry = self.get_product_by_code(product.code)
             assert product_entry is not None
             self._session.add(_StorageSku(code, formatted_code, product_entry))
+            return SkuAddResult.NEW
         else:
             logger.debug(f"  SKU {code} is already present")
             if sku_entry.product.code != product.code:
@@ -527,6 +582,9 @@ class ProductRepository:
                     f"  SKU {code} is associated to a different product: previous product was '{sku_entry.product.name} ({sku_entry.product.code})', new product is '{product.name} ({product.code})'"
                 )
                 sku_entry.product = product
+                return SkuAddResult.MOVED
+
+            return SkuAddResult.UNCHANGED
 
     def add_product_price_sample(
         self,
@@ -535,38 +593,40 @@ class ProductRepository:
         in_promo: bool,
         raw_payload: str,
         discard_equal: bool,
-    ):
+    ) -> PriceSampleAddResult:
         sku = self.get_sku_by_code(sku_code)
         assert sku
 
         logger.debug(f"adding sample for {sku}")
 
+        last_samples = (
+            self._session.query(_StorageProductSample)
+            .filter(_StorageProductSample.sku_index == sku.index)
+            .order_by(_StorageProductSample.sample_time.desc())
+            .limit(2)
+            .all()
+        )
+        previous_price = last_samples[0].price if last_samples else None
+        redundant = False
+
         # Keep the sample starting each price interval, as well as the latest
         # one.  The last sample can therefore be discarded if it has the same
         # price as both the new one and the one preceding it.
-        if discard_equal:
-            last_samples = (
-                self._session.query(_StorageProductSample)
-                .filter(_StorageProductSample.sku_index == sku.index)
-                .order_by(_StorageProductSample.sample_time.desc())
-                .limit(2)
-                .all()
+        if discard_equal and len(last_samples) == 2:
+            last, previous = last_samples
+            redundant = price == last.price == previous.price
+            logger.debug(
+                f"last price={last.price}, new price={price}, redundant={redundant}"
             )
 
-            if len(last_samples) == 2:
-                last, previous = last_samples
-                redundant = price == last.price == previous.price
-                logger.debug(
-                    f"last price={last.price}, new price={price}, redundant={redundant}"
-                )
-
-                if redundant:
-                    self._session.delete(last)
+            if redundant:
+                self._session.delete(last)
 
         new_sample = _StorageProductSample(
             price=price, in_promo=in_promo, raw_payload=raw_payload, sku=sku
         )
         self._session.add(new_sample)
+        return PriceSampleAddResult(previous_price, discarded_previous=redundant)
 
     def delete_sample(self, sample: _StorageProductSample):
         self._session.delete(sample)

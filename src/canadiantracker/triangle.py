@@ -397,6 +397,32 @@ class PageProgress:
     num_total_pages: int
 
 
+@dataclasses.dataclass
+class ListingStats:
+    """Statistics about the listing of an inventory, updated as it progresses."""
+
+    # Categories to list, those whose pages were counted, and those listed
+    # entirely.
+    num_categories: int = 0
+    num_categories_counted: int = 0
+    num_categories_listed: int = 0
+    # Categories without products, and those whose number of pages changed while
+    # scraping, among those listed entirely.
+    num_empty_categories: int = 0
+    num_resized_categories: int = 0
+    # Pages to list, known once all categories are counted, and those listed.
+    num_pages: int = 0
+    num_pages_listed: int = 0
+    num_incomplete_pages: int = 0
+    # Requests sent, those which got no response, and those sent again because a
+    # page lacked products.
+    num_requests: int = 0
+    num_failed_requests: int = 0
+    num_repeated_requests: int = 0
+    # Size of the bodies of the responses, encoded in UTF-8.
+    num_bytes: int = 0
+
+
 def _num_pages(listing: tjson.ObjVal) -> int:
     """Number of pages of a category, as given by a page of its listing."""
     return listing.at("pagination", tjson.ObjVal).at("total", tjson.IntVal).val
@@ -426,6 +452,7 @@ class ProductInventory(Iterable):
         on_incomplete_page: Callable[[str, int, int, int], None] | None = None,
         on_page_count: Callable[[str, int, int, int], None] | None = None,
         on_categories: Callable[[list[tuple[str, int]]], None] | None = None,
+        stats: ListingStats | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -450,7 +477,10 @@ class ProductInventory(Iterable):
         A page other than the last one having fewer products than expected is
         requested again.  If that doesn't help, `on_incomplete_page` is called
         with the full name of the category, the page number, the number of pages
-        and the number of products obtained."""
+        and the number of products obtained.
+
+        If `stats` is given, keep it up to date."""
+        self._stats = stats if stats is not None else ListingStats()
         self._fetcher = fetcher
         self._on_page = on_page
         self._on_incomplete_page = on_incomplete_page
@@ -491,7 +521,9 @@ class ProductInventory(Iterable):
 
     def _fetch_categories(self) -> _ProductCategories:
         """Fetch the list of categories, create some objects out of it."""
+        self._stats.num_requests += 1
         response = request_categories(self._fetcher)
+        self._stats.num_bytes += len(response.text.encode())
 
         if response.status_code != 200:
             logger.error(response.text)
@@ -530,6 +562,7 @@ class ProductInventory(Iterable):
         """Request a page of the listing of a category until a response is
         received."""
         while True:
+            self._stats.num_requests += 1
             try:
                 response = request_category_products(
                     self._fetcher, category.id, page_number=page
@@ -537,11 +570,13 @@ class ProductInventory(Iterable):
             except FetcherUnavailableError:
                 raise
             except Exception as e:
+                self._stats.num_failed_requests += 1
                 logger.warning(
                     f"Request of page {page} of category {category.full_name} failed with exception: {e}"
                 )
                 continue
 
+            self._stats.num_bytes += len(response.text.encode())
             return response
 
     def __iter__(self) -> Iterator[Product]:
@@ -556,12 +591,15 @@ class ProductInventory(Iterable):
         if self._on_categories is not None:
             self._on_categories([(cat.full_name, level) for cat, level in categories])
 
+        self._stats.num_categories = len(categories)
+
         # The first page of each category and its number of pages.
         first_pages: list[tuple[Response | None, int]] = []
         for index, (cat, _) in enumerate(categories, start=1):
             response = self._request_page(cat, 1)
             num_pages = _num_pages(response.json())
             first_pages.append((response, num_pages))
+            self._stats.num_categories_counted += 1
 
             if self._on_page_count is not None:
                 self._on_page_count(cat.full_name, num_pages, index, len(categories))
@@ -571,11 +609,14 @@ class ProductInventory(Iterable):
             for _, num_pages in first_pages
         )
         total_page = 0
+        self._stats.num_pages = num_total_pages
 
         for index, (cat, level) in enumerate(categories, start=1):
             first_page, num_pages = first_pages[index - 1]
             # Free the memory as the categories get listed.
             first_pages[index - 1] = (None, num_pages)
+            counted_num_pages = num_pages
+            num_category_products = 0
             page = 1
 
             # Attempts at getting the current page, and the most complete
@@ -616,6 +657,7 @@ class ProductInventory(Iterable):
                         num_pages, self._dev_max_pages_per_category
                     )
                     num_pages = new_num_pages
+                    self._stats.num_pages = num_total_pages
 
                 if page < num_pages and num_products < _PRODUCTS_PER_PAGE:
                     logger.warning(
@@ -623,8 +665,10 @@ class ProductInventory(Iterable):
                     )
                     if tries < _INCOMPLETE_PAGE_TRIES:
                         time.sleep(_INCOMPLETE_PAGE_DELAY)
+                        self._stats.num_repeated_requests += 1
                         continue
 
+                    self._stats.num_incomplete_pages += 1
                     if self._on_incomplete_page is not None:
                         self._on_incomplete_page(
                             cat.full_name, page, num_pages, num_products
@@ -635,6 +679,8 @@ class ProductInventory(Iterable):
                 best_response = None
 
                 total_page += 1
+                self._stats.num_pages_listed = total_page
+                num_category_products += num_products
                 if self._on_page is not None:
                     self._on_page(
                         PageProgress(
@@ -663,6 +709,12 @@ class ProductInventory(Iterable):
                     break
 
                 page = page + 1
+
+            self._stats.num_categories_listed += 1
+            if num_category_products == 0:
+                self._stats.num_empty_categories += 1
+            if num_pages != counted_num_pages:
+                self._stats.num_resized_categories += 1
 
 
 class NoSuchProductException(RuntimeError):

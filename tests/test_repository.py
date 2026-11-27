@@ -194,7 +194,7 @@ def test_multi_sku_flag(repository: storage.ProductRepository):
     def add(is_multi_sku: bool | None) -> bool | None:
         return repository.add_product(
             "1234567P", "Hello", False, "/foo", is_multi_sku
-        ).is_multi_sku
+        ).product.is_multi_sku
 
     assert add(None) is None
     assert add(False) is False
@@ -214,7 +214,9 @@ def test_products_needing_sku_scrape(repository: storage.ProductRepository):
         ("0000006P", None, False),
     ]
     for code, is_multi_sku, has_sku in cases:
-        product = repository.add_product(code, "Hello", False, "/foo", is_multi_sku)
+        product = repository.add_product(
+            code, "Hello", False, "/foo", is_multi_sku
+        ).product
         if has_sku:
             repository.add_sku(product, code[:7], f"000-000{code[6]}-0")
 
@@ -234,7 +236,7 @@ def test_products_needing_sku_scrape(repository: storage.ProductRepository):
 def test_skus_needing_price_scrape(
     repository: storage.ProductRepository, older_than: int, expected: list[str]
 ):
-    product = repository.add_product("1234567P", "Hello", False, "/foo")
+    product = repository.add_product("1234567P", "Hello", False, "/foo").product
     today = datetime.datetime.combine(datetime.date.today(), datetime.time.min)
     # Age of the sample of each SKU, None for no sample.
     ages = [
