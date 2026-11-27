@@ -129,9 +129,15 @@ class _StorageSku(_Base):
             + ")"
         )
 
+    def _session(self) -> orm.Session:
+        """Return the session this SKU belongs to, which must exist."""
+        session = object_session(self)
+        assert session is not None
+        return session
+
     def get_recent_samples(self, days: int = 90) -> orm.Query[_StorageProductSample]:
         """Get samples from the last N days for this SKU."""
-        session = object_session(self)
+        session = self._session()
         cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
         return (
             session.query(_StorageProductSample)
@@ -147,7 +153,7 @@ class _StorageSku(_Base):
 
         Returns None if no samples exist.
         """
-        session = object_session(self)
+        session = self._session()
         result = (
             session.query(
                 func.min(_StorageProductSample.price_cents),

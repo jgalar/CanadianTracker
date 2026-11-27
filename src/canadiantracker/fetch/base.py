@@ -60,7 +60,7 @@ class Fetcher(abc.ABC):
         self,
         url: str,
         headers: Mapping[str, str],
-        body: object,
+        body: dict[str, object],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> Response:
         """Send a POST request, with `body` encoded as JSON.  Raise FetchError on

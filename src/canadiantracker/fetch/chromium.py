@@ -139,7 +139,7 @@ class ChromiumFetcher(Fetcher):
         self,
         url: str,
         headers: Mapping[str, str],
-        body: object,
+        body: dict[str, object],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> Response:
         headers = {**headers, "content-type": "application/json"}
