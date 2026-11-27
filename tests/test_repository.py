@@ -259,3 +259,8 @@ def test_skus_needing_price_scrape(
 
     codes = sorted(s.code for s in repository.skus_needing_price_scrape(older_than))
     assert codes == expected
+
+
+def test_balloon_bouquet_product_code(repository: storage.ProductRepository):
+    repository.add_product("1234567Q", "Balloons", False, "/foo")
+    assert repository.get_product_by_code("1234567Q")

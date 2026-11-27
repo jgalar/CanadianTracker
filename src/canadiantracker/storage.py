@@ -244,8 +244,15 @@ class DatabaseUpgradeException(Exception):
 def _validate_product_code_format(product_code: str):
     """Validate that the given product code is in the expected format.
 
-    If not, raise a ValueError."""
-    if not re.match(r"^\d{7}P$", product_code):
+    If not, raise a ValueError.
+
+    Codes are 7 digits followed by a letter.  Most end with "P".  "Q" was
+    observed (2026-11-27) on pre-designed balloon bouquets, which are made of
+    other SKUs and have a single SKU themselves, whose code ends with "B".
+
+    The meaning of "Q" (and of the "B" SKUs) is inferred from a sample of only
+    three products: verify it again once a larger corpus is available."""
+    if not re.match(r"^\d{7}[PQ]$", product_code):
         raise ValueError(f"Wrong format for product code: {product_code}")
 
 
