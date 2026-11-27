@@ -417,13 +417,14 @@ class ProductInventory(Iterable):
         Raise InvalidCategorySelectorError if a selector matches nothing.
 
         Iterating starts by getting the number of pages of each category to
-        scrape.  `on_page_count` is called for each of them, with the full name of
-        the category, its number of pages, its index and the number of
-        categories.
+        scrape, from its first page.  `on_page_count` is called for each of them,
+        with the full name of the category, its number of pages, its index and the
+        number of categories.  These first pages are kept, and not requested again
+        when the products are listed.
 
         `on_page` is called for each page of products received, before its
-        products are yielded.  The total number of pages it receives is adjusted
-        if the number of pages of a category changed since it was first obtained.
+        products are yielded.  The numbers of pages it receives are adjusted if
+        later pages show that the number of pages of a category changed.
 
         A page other than the last one having fewer products than expected is
         requested again.  If that doesn't help, `on_incomplete_page` is called
@@ -497,7 +498,7 @@ class ProductInventory(Iterable):
             or level in self._category_levels_to_scrape
         )
 
-    def _request_page(self, category: _ProductCategory, page: int) -> dict:
+    def _request_page(self, category: _ProductCategory, page: int) -> Response:
         """Request a page of the listing of a category until a response is
         received."""
         while True:
@@ -513,7 +514,7 @@ class ProductInventory(Iterable):
                 )
                 continue
 
-            return response.json(parse_float=decimal.Decimal)
+            return response
 
     def __iter__(self) -> Iterator[Product]:
         categories = [
@@ -524,57 +525,69 @@ class ProductInventory(Iterable):
         if self._dev_max_categories != 0:
             categories = categories[: self._dev_max_categories]
 
-        # Number of pages to be requested for each category.
-        expected_requests = []
+        # The first page of each category and its number of pages.
+        first_pages: list[tuple[Response | None, int]] = []
         for index, (cat, _) in enumerate(categories, start=1):
             response = self._request_page(cat, 1)
-            num_pages = int(response["pagination"]["total"])
-            expected_requests.append(
-                _num_listing_requests(num_pages, self._dev_max_pages_per_category)
-            )
+            num_pages = int(response.json()["pagination"]["total"])
+            first_pages.append((response, num_pages))
 
             if self._on_page_count is not None:
                 self._on_page_count(cat.full_name, num_pages, index, len(categories))
 
-        num_total_pages = sum(expected_requests)
+        num_total_pages = sum(
+            _num_listing_requests(num_pages, self._dev_max_pages_per_category)
+            for _, num_pages in first_pages
+        )
         total_page = 0
 
         for index, (cat, level) in enumerate(categories, start=1):
+            first_page, num_pages = first_pages[index - 1]
+            # Free the memory as the categories get listed.
+            first_pages[index - 1] = (None, num_pages)
             page = 1
-            num_pages = None
 
             # Attempts at getting the current page, and the most complete
             # response among them.
             tries = 0
             best_response = None
 
-            while num_pages is None or page < (num_pages + 1):
-                logger.debug(
-                    f"Fetching listing of category {cat.full_name} (page {page}/{num_pages})"
-                )
-                response = self._request_page(cat, page)
-
-                if num_pages is None:
-                    num_pages = int(response["pagination"]["total"])
-                    num_total_pages += (
-                        _num_listing_requests(
-                            num_pages, self._dev_max_pages_per_category
-                        )
-                        - expected_requests[index - 1]
+            # The first page is processed even if the category has no pages.
+            while page == 1 or page <= num_pages:
+                if first_page is not None:
+                    response = first_page
+                    first_page = None
+                else:
+                    logger.debug(
+                        f"Fetching listing of category {cat.full_name} (page {page}/{num_pages})"
                     )
+                    response = self._request_page(cat, page)
+
+                listing = response.json(parse_float=decimal.Decimal)
 
                 # The API was observed to occasionally return an empty page in
                 # the middle of a listing, and the full page when asked again.
                 tries += 1
-                if best_response is None or len(response["products"]) > len(
+                if best_response is None or len(listing["products"]) > len(
                     best_response["products"]
                 ):
-                    best_response = response
+                    best_response = listing
 
                 num_products = len(best_response["products"])
+                # The number of pages can change while scraping.  An empty page is
+                # not trusted to tell.
+                if num_products > 0:
+                    new_num_pages = int(best_response["pagination"]["total"])
+                    num_total_pages += _num_listing_requests(
+                        new_num_pages, self._dev_max_pages_per_category
+                    ) - _num_listing_requests(
+                        num_pages, self._dev_max_pages_per_category
+                    )
+                    num_pages = new_num_pages
+
                 if page < num_pages and num_products < _PRODUCTS_PER_PAGE:
                     logger.warning(
-                        f"Page {page}/{num_pages} of category {cat.full_name} has {len(response['products'])} products instead of {_PRODUCTS_PER_PAGE} (try {tries}/{_INCOMPLETE_PAGE_TRIES})"
+                        f"Page {page}/{num_pages} of category {cat.full_name} has {len(listing['products'])} products instead of {_PRODUCTS_PER_PAGE} (try {tries}/{_INCOMPLETE_PAGE_TRIES})"
                     )
                     if tries < _INCOMPLETE_PAGE_TRIES:
                         time.sleep(_INCOMPLETE_PAGE_DELAY)
@@ -585,7 +598,7 @@ class ProductInventory(Iterable):
                             cat.full_name, page, num_pages, num_products
                         )
 
-                response = best_response
+                listing = best_response
                 tries = 0
                 best_response = None
 
@@ -604,7 +617,7 @@ class ProductInventory(Iterable):
                         )
                     )
 
-                for product in response["products"]:
+                for product in listing["products"]:
                     assert product["type"] == "PRODUCT"
 
                     yield Product.from_search_result(product)
