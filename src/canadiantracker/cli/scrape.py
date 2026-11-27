@@ -77,7 +77,7 @@ def validate_category_levels(
     metavar="LEVELS",
     help='Comma-separated list of category levels to scrape, or "all" (the default)',
 )
-@click.argument("category_ids", nargs=-1)
+@click.argument("categories", nargs=-1)
 @click.option(
     "--dev-max-categories",
     type=int,
@@ -95,25 +95,36 @@ def validate_category_levels(
 def scrape_products(
     db_path: str,
     category_levels: str | list[int] | None,
-    category_ids: tuple[str, ...],
+    categories: tuple[str, ...],
     dev_max_categories: int,
     dev_max_pages_per_category: int,
 ):
     """
     Fetch static product properties.
 
-    Products are listed from all categories, unless restricted to either the
-    categories CATEGORY_IDS (e.g. DC0001337, see "ct api categories"), or the
-    categories of the levels selected with --category-levels.
+    Products are listed from all categories, unless restricted to either those
+    selected by CATEGORIES, or those of the levels selected with
+    --category-levels.
 
-    A category ID selects that category only.  Follow it with "+" (e.g.
-    DC0000001+) to also select all its subcategories, at any depth.
+    Each of CATEGORIES is one of the following, ID being a category ID as shown
+    by "ct api categories".  Quote those containing "*" to protect them from the
+    shell.
+
+    \b
+      ID       that category only
+      ID/*     its immediate subcategories
+      ID/**    its subcategories at any depth
+      ID/*/*   the subcategories of its subcategories
+      *        the top level categories
+      **       all categories
+
+    Example: DC0000001 'DC0000001/**' selects a category and all those under it.
 
     For products having a single SKU, also record that SKU and its price.
     """
-    if category_ids and category_levels is not None:
+    if categories and category_levels is not None:
         raise click.UsageError(
-            "category IDs and --category-levels can't be used together"
+            "CATEGORIES and --category-levels can't be used together"
         )
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
@@ -131,7 +142,7 @@ def scrape_products(
                 f"Products from category {name} "
                 f"(level {level}, page {page}/{num_pages})"
             ),
-            category_ids=category_ids or None,
+            category_selectors=categories or None,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
                     f"category {name}, page {page}/{num_pages}: "
@@ -139,7 +150,7 @@ def scrape_products(
                 )
             ),
         )
-    except triangle.UnknownCategoryError as e:
+    except triangle.InvalidCategorySelectorError as e:
         raise click.ClickException(str(e)) from e
 
     # Products that could not be added, by code: a product can be listed in

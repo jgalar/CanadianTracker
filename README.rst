@@ -57,12 +57,30 @@ Alternatively, list the products of specific categories, whose IDs are shown by
 
   $ poetry run ct scrape products --db-path inventory.sqlite DC0001337 DC0001812
 
-An ID selects that category only.  Follow it with ``+`` to also list the
-products of all its subcategories, at any depth:
+Each argument is a category selector:
+
+===========  ===============================================
+Selector     Categories selected
+===========  ===============================================
+``ID``       that category only
+``ID/*``     its immediate subcategories
+``ID/**``    its subcategories at any depth
+``ID/*/*``   the subcategories of its subcategories
+``*``        the top level categories
+``*/*``      the second level categories
+``**``       all categories
+===========  ===============================================
+
+``/*`` and ``/**`` don't include the category they apply to, and a selector
+matching no category is an error.  Quote the selectors containing ``*``, to
+protect them from the shell.  For example, to list the products of a category and
+of all those under it:
 
 .. code-block:: console
 
-  $ poetry run ct scrape products --db-path inventory.sqlite DC0000001+
+  $ poetry run ct scrape products --db-path inventory.sqlite DC0000001 'DC0000001/**'
+
+A category selected several times is only listed once.
 
 The retailer's API sometimes returns a page lacking products.  Such a page is
 requested again a few times, and reported at the end of the run if still
