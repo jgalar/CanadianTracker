@@ -17,6 +17,7 @@ All functionality is available through the ``ct`` command:
 - ``ct prune-samples``: prune redundant price samples
 - ``ct serve``: serve the web interface and REST API
 - ``ct api``: send individual requests to the retailer's API, to explore it
+  (``--raw`` shows the complete response data)
 
 Use ``--help`` on any of the commands for more information on their role and options.
 
