@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import decimal
 import os
@@ -266,3 +267,45 @@ def test_skus_needing_price_scrape(
 def test_balloon_bouquet_product_code(repository: storage.ProductRepository):
     repository.add_product("1234567Q", "Balloons", False, "/foo")
     assert repository.get_product_by_code("1234567Q")
+
+
+@dataclasses.dataclass
+class _Category:
+    id: str
+    name: str
+    parent_id: str | None = None
+    url: str | None = None
+
+
+def test_sync_categories(repository: storage.ProductRepository):
+    result = repository.sync_categories(
+        [_Category("A", "a"), _Category("B", "b", "A"), _Category("C", "c")]
+    )
+    assert result == storage.CategorySyncResult(num_added=3)
+
+    # B is renamed and moved, A disappears and D appears.
+    result = repository.sync_categories(
+        [_Category("C", "c"), _Category("B", "new", "C"), _Category("D", "d", "B")]
+    )
+    assert result == storage.CategorySyncResult(
+        num_added=1, num_renamed=1, num_moved=1, num_absent=1
+    )
+
+    entries = {c.id: c for c in repository.categories}
+    assert entries.keys() == {"A", "B", "C", "D"}
+    assert entries["B"].name == "new"
+    assert entries["B"].parent is entries["C"]
+    assert entries["D"].parent is entries["B"]
+    assert entries["A"].last_seen < entries["B"].last_seen
+    assert entries["B"].first_seen < entries["B"].last_seen
+
+
+def test_add_product_category(repository: storage.ProductRepository):
+    repository.sync_categories([_Category("A", "a"), _Category("B", "b", "A")])
+    product = repository.add_product("1234567P", "Hello", False, "/foo").product
+
+    assert repository.add_product_category(product, "B")
+    assert not repository.add_product_category(product, "B")
+    assert repository.add_product_category(product, "A")
+    assert sorted(link.category.id for link in product.category_links) == ["A", "B"]
+    assert repository.counts().product_categories == 2

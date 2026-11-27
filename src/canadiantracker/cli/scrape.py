@@ -123,6 +123,9 @@ def scrape_products(
 
     For products having a single SKU, also record that SKU and its price.
 
+    The category tree is recorded, as well as the categories in whose listings
+    each product is found.
+
     A summary is shown at the end, even if the scrape is interrupted.
     """
     if categories and category_levels is not None:
@@ -156,6 +159,8 @@ def scrape_products(
         )
     except triangle.InvalidCategorySelectorError as e:
         raise click.ClickException(str(e)) from e
+
+    summary.category_sync = repository.sync_categories(inventory.iter_categories())
 
     # Products that could not be added, by code: a product can be listed in
     # several categories.
@@ -244,6 +249,10 @@ def _add_product(
         return
 
     summary.add_product(product, result)
+
+    if product.category_id is not None:
+        is_new = repository.add_product_category(result.product, product.category_id)
+        summary.add_product_category(product.code, product.category_id, is_new)
 
     if product.sku is None:
         return
