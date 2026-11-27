@@ -206,11 +206,11 @@ def scrape_skus(db_path: str, products: str | None):
 )
 @click.option(
     "--older-than",
-    type=int,
+    type=click.IntRange(min=0),
     metavar="DAYS",
     default=1,
     show_default=True,
-    help="Only scrape prices for products that were not updated in the last N days (ignored for the moment)",
+    help="Skip SKUs having a price from the last DAYS calendar days, today included (0: skip none)",
 )
 @click.option(
     "--discard-equal",
@@ -226,7 +226,8 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
     price_fetcher = triangle.PriceFetcher(
-        utils.get_fetcher(), map(lambda s: s.code, repository.skus)
+        utils.get_fetcher(),
+        map(lambda s: s.code, repository.skus_needing_price_scrape(older_than)),
     )
 
     for index, info in enumerate(price_fetcher, start=1):
