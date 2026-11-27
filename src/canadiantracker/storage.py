@@ -247,11 +247,15 @@ def _validate_product_code_format(product_code: str):
     If not, raise a ValueError.
 
     Codes are 7 digits followed by a letter.  Most end with "P".  "Q" was
-    observed (2026-11-27) on pre-designed balloon bouquets, which are made of
-    other SKUs and have a single SKU themselves, whose code ends with "B".
+    observed on pre-designed balloon bouquets, which are made of other SKUs.
+    Their SKU codes end with "B".
 
-    The meaning of "Q" (and of the "B" SKUs) is inferred from a sample of only
-    three products: verify it again once a larger corpus is available."""
+    This meaning is inferred from the data.  In a listing of the "Home" category
+    (2026-11-27), all 449 "Q" products had "balloon" in their name, the SKUs
+    recorded for 447 of them ended with "B", and all 444 price samples gave the
+    product type "PRE_DESIGNED_BALLOON_BOUQUET".  Most have a single SKU, but at
+    least one has several.  It is not verified that the product and price queries
+    accept "B" SKUs."""
     if not re.match(r"^\d{7}[PQ]$", product_code):
         raise ValueError(f"Wrong format for product code: {product_code}")
 
