@@ -1,6 +1,5 @@
 import logging
 import re
-import textwrap
 
 import click
 
@@ -106,32 +105,22 @@ def scrape_products(
         category_levels_to_scrape=category_levels,
         dev_max_categories=dev_max_categories,
         dev_max_pages_per_category=dev_max_pages_per_category,
+        on_category_start=lambda name: click.echo(
+            f"Fetching products from category {name}"
+        ),
     )
 
-    progress_bar_settings = {
-        "label": "Scraping inventory",
-        "show_pos": True,
-        "item_show_func": lambda p: (
-            textwrap.shorten(p.name, width=32, placeholder="...") if p else None
-        ),
-    }
+    for index, product in enumerate(inventory, start=1):
+        click.echo(f"  [{index}] {product.code} {product.name}")
 
-    if logging.root.level == logging.DEBUG:
-        # Deactivate progress bar in debug mode since its updates make the
-        # output very spammy
-        progress_bar_settings["bar_template"] = ""
-
-    with click.progressbar(inventory, **progress_bar_settings) as bar_wrapper:
-        for product in bar_wrapper:
-            try:
-                repository.add_product(
-                    product.code, product.name, product.is_in_clearance, product.url
-                )
-            except ValueError as e:
-                logging.warning(
-                    f"Failed to add product: code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
-                )
-                continue
+        try:
+            repository.add_product(
+                product.code, product.name, product.is_in_clearance, product.url
+            )
+        except ValueError as e:
+            logging.warning(
+                f"Failed to add product: code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
+            )
 
 
 @cli.command(name="skus", short_help="fetch product SKUs")
@@ -159,31 +148,19 @@ def scrape_skus(db_path: str, products: str | None):
     if products is not None:
         products_list = products.split(",")
 
-    progress_bar_settings = {
-        "label": "Scraping SKUs",
-        "show_pos": True,
-        "item_show_func": lambda p: (
-            textwrap.shorten(p.code, width=32, placeholder="...") if p else None
-        ),
-        "length": repository.products().count(),
-    }
+    products_query = repository.products(codes=products_list)
+    count = products_query.count()
 
-    if logging.root.level == logging.DEBUG:
-        # Deactivate progress bar in debug mode since its updates make the
-        # output very spammy
-        progress_bar_settings["bar_template"] = ""
+    for index, product in enumerate(products_query, start=1):
+        click.echo(f"[{index}/{count}] {product.code} {product.name}")
 
-    with click.progressbar(
-        repository.products(codes=products_list), **progress_bar_settings
-    ) as products_wrapper:
-        for _i, product in enumerate(products_wrapper):
-            try:
-                for sku in triangle.SkusInventory(product.code):
-                    repository.add_sku(product, sku.code, sku.formatted_code)
-            except triangle.NoSuchProductException:
-                logger.debug(f"Product {product} no longer exists")
-            except triangle.UnknownProductErrorException:
-                logger.debug(f"Unknown error while getting product {product}")
+        try:
+            for sku in triangle.SkusInventory(product.code):
+                repository.add_sku(product, sku.code, sku.formatted_code)
+        except triangle.NoSuchProductException:
+            logger.debug(f"Product {product} no longer exists")
+        except triangle.UnknownProductErrorException:
+            logger.debug(f"Unknown error while getting product {product}")
 
 
 @cli.command(name="prices", short_help="fetch current product prices")
@@ -215,29 +192,15 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
-    progress_bar_settings = {
-        "label": "Scraping prices",
-        "show_pos": True,
-        "item_show_func": lambda p: (
-            textwrap.shorten(p.code, width=32, placeholder="...") if p else None
-        ),
-    }
+    price_fetcher = triangle.PriceFetcher(map(lambda s: s.code, repository.skus))
 
-    if logging.root.level == logging.DEBUG:
-        # Deactivate progress bar in debug mode since its updates make the
-        # output very spammy
-        progress_bar_settings["bar_template"] = ""
+    for index, info in enumerate(price_fetcher, start=1):
+        # Some responses have null as the current price.
+        if info.price is None:
+            click.echo(f"[{index}] {info.code} no price")
+            continue
 
-    with click.progressbar(
-        repository.skus, length=repository.skus.count(), **progress_bar_settings
-    ) as skus:
-        price_fetcher = triangle.PriceFetcher(map(lambda s: s.code, skus))
-
-        for info in price_fetcher:
-            # Some responses have null as the current price.
-            if info.price is None:
-                continue
-
-            repository.add_product_price_sample(
-                info.code, info.price, info.in_promo, info.raw_payload, discard_equal
-            )
+        click.echo(f"[{index}] {info.code} ${info.price:.2f}")
+        repository.add_product_price_sample(
+            info.code, info.price, info.in_promo, info.raw_payload, discard_equal
+        )
