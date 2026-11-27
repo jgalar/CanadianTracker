@@ -4,7 +4,7 @@ import logging
 
 import click
 
-from canadiantracker.cli import price_history, prune_samples, scrape, serve
+from canadiantracker.cli import api, price_history, prune_samples, scrape, serve
 
 
 @click.group()
@@ -22,6 +22,7 @@ def cli(debug: bool, log_file: str | None):
     )
 
 
+cli.add_command(api.cli)
 cli.add_command(scrape.cli)
 cli.add_command(price_history.price_history)
 cli.add_command(prune_samples.prune_samples)

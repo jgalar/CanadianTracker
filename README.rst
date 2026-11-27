@@ -16,6 +16,7 @@ All functionality is available through the ``ct`` command:
 - ``ct price-history``: print the price history of a SKU
 - ``ct prune-samples``: prune redundant price samples
 - ``ct serve``: serve the web interface and REST API
+- ``ct api``: send individual requests to the retailer's API, to explore it
 
 Use ``--help`` on any of the commands for more information on their role and options.
 
