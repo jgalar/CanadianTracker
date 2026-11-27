@@ -1,5 +1,6 @@
 import decimal
 import json
+import re
 
 import pytest
 
@@ -95,35 +96,55 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "levels, category_ids, expected",
+    "levels, selectors, expected",
     [
         (None, None, ["A", "B", "D", "C"]),
         ([2], None, ["B"]),
         (None, ["C", "B", "C"], ["B", "C"]),
         (None, ["A"], ["A"]),
-        (None, ["A+"], ["A", "B", "D"]),
-        (None, ["C+", "D", "B+"], ["B", "D", "C"]),
+        (None, ["A/*"], ["B"]),
+        (None, ["A/**"], ["B", "D"]),
+        (None, ["A/*/*"], ["D"]),
+        (None, ["A/**/*"], ["D"]),
+        (None, ["*"], ["A", "C"]),
+        (None, ["*/*"], ["B"]),
+        (None, ["**"], ["A", "B", "D", "C"]),
+        (None, ["C", "B/**", "B"], ["B", "D", "C"]),
     ],
 )
 def test_category_selection(
     monkeypatch: pytest.MonkeyPatch,
     levels: list[int] | None,
-    category_ids: list[str] | None,
+    selectors: list[str] | None,
     expected: list[str],
 ):
     listed = _fake_api(monkeypatch)
     inventory = triangle.ProductInventory(
-        fetch.CurlFetcher(), levels, category_ids=category_ids
+        fetch.CurlFetcher(), levels, category_selectors=selectors
     )
     assert list(inventory) == []
+    # Categories without products give a single page.
     assert listed == expected
 
 
-def test_unknown_category(monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize(
+    "selector, reason",
+    [
+        ("X", "unknown category X"),
+        ("X/*", "unknown category X"),
+        ("A/B", "instead of `B`"),
+        ("A+", "unknown category"),
+        ("A/", "instead of ``"),
+        ("C/*", "no category matches"),
+    ],
+)
+def test_invalid_category_selector(
+    monkeypatch: pytest.MonkeyPatch, selector: str, reason: str
+):
     _fake_api(monkeypatch)
-    with pytest.raises(triangle.UnknownCategoryError, match="Unknown category: X, Y"):
+    with pytest.raises(triangle.InvalidCategorySelectorError, match=re.escape(reason)):
         triangle.ProductInventory(
-            fetch.CurlFetcher(), None, category_ids=["X", "A", "Y+"]
+            fetch.CurlFetcher(), None, category_selectors=["A", selector]
         )
 
 
@@ -141,7 +162,7 @@ def test_page_callback(monkeypatch: pytest.MonkeyPatch):
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
-        category_ids=["B", "C"],
+        category_selectors=["B", "C"],
         on_page=lambda *args: pages.append(args),
     )
     assert list(inventory) == []
@@ -201,7 +222,7 @@ def test_incomplete_page(
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
-        category_ids=["C"],
+        category_selectors=["C"],
         on_incomplete_page=lambda *args: reported.append(args),
     )
     assert len(list(inventory)) == expected_products

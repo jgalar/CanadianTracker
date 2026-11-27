@@ -313,15 +313,57 @@ class PriceInfo:
         return str(self.__dict__)
 
 
-class UnknownCategoryError(ValueError):
-    """Raised when asking for categories that are not in the category tree."""
+class InvalidCategorySelectorError(ValueError):
+    """Raised when a category selector doesn't select anything."""
 
-    def __init__(self, category_ids: list[str]):
-        super().__init__(category_ids)
-        self._category_ids = category_ids
+    def __init__(self, selector: str, reason: str):
+        super().__init__(selector, reason)
+        self._selector = selector
+        self._reason = reason
 
     def __str__(self) -> str:
-        return f"Unknown category: {', '.join(self._category_ids)}"
+        return f"Invalid category selector `{self._selector}`: {self._reason}"
+
+
+def _select_categories(
+    selector: str, top_categories: Iterable[_ProductCategory]
+) -> list[_ProductCategory]:
+    """Return the categories matching `selector`.
+
+    A selector is a "/"-separated path.  It starts with a category ID, "*" (the
+    top level categories) or "**" (all categories).  Each following element is
+    "*" (the immediate subcategories) or "**" (the subcategories at any depth).
+
+    Raise InvalidCategorySelectorError if nothing matches."""
+
+    def descendants(categories: Iterable[_ProductCategory]) -> list[_ProductCategory]:
+        return [cat for c in categories for cat, _ in c.iter_preorder(1)]
+
+    first, *rest = selector.split("/")
+    if first == "*":
+        selected = list(top_categories)
+    elif first == "**":
+        selected = descendants(top_categories)
+    else:
+        selected = [c for c in descendants(top_categories) if c.id == first]
+        if not selected:
+            raise InvalidCategorySelectorError(selector, f"unknown category {first}")
+
+    for element in rest:
+        children = [sub for c in selected for sub in c.subcategories]
+        if element == "*":
+            selected = children
+        elif element == "**":
+            selected = descendants(children)
+        else:
+            raise InvalidCategorySelectorError(
+                selector, f'expected "*" or "**" instead of `{element}`'
+            )
+
+    if not selected:
+        raise InvalidCategorySelectorError(selector, "no category matches")
+
+    return selected
 
 
 class ProductInventory(Iterable):
@@ -334,15 +376,15 @@ class ProductInventory(Iterable):
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
         on_page: Callable[[str, int, int, int], None] | None = None,
-        category_ids: Sequence[str] | None = None,
+        category_selectors: Sequence[str] | None = None,
         on_incomplete_page: Callable[[str, int, int, int], None] | None = None,
     ):
-        """If `category_ids` is given, scrape those categories only, and ignore
-        `category_levels_to_scrape`.  An ID followed by "+" also selects all the
-        descendants of the category.  Otherwise, scrape the categories of the
+        """If `category_selectors` is given, scrape only the categories matching
+        one of them (see _select_categories), and ignore
+        `category_levels_to_scrape`.  Otherwise, scrape the categories of the
         given levels, or all of them if it is None.
 
-        Raise UnknownCategoryError if some of `category_ids` don't exist.
+        Raise InvalidCategorySelectorError if a selector matches nothing.
 
         `on_page` is called for each page of products received, before its
         products are yielded, with the full name of the category, its level in the
@@ -372,14 +414,18 @@ class ProductInventory(Iterable):
         # all levels.  But this is very expensive (there are 5 levels of categories
         # at the time of writing), so the caller chooses which levels to scrape.
         self._categories = self._fetch_categories()
-        categories = {}
         for cat, level in self._categories.iter_preorder():
             logger.debug(f"[{level}] {cat.id} - {cat.full_name}")
-            categories[cat.id] = cat
 
+        # The search API returns unrelated products for an unknown category, so
+        # the selectors are checked against the category tree.
         self._category_ids = None
-        if category_ids is not None:
-            self._category_ids = self._expand_category_ids(category_ids, categories)
+        if category_selectors is not None:
+            self._category_ids = {
+                cat.id
+                for selector in category_selectors
+                for cat in _select_categories(selector, self._categories.categories)
+            }
 
         self._category_levels_to_scrape = category_levels_to_scrape
         logger.debug(f"Category levels to scrape: {self._category_levels_to_scrape}")
@@ -405,30 +451,6 @@ class ProductInventory(Iterable):
 
         categories = _handle_categories(response.json()["categories"])
         return _ProductCategories(categories)
-
-    @staticmethod
-    def _expand_category_ids(
-        category_ids: Sequence[str], categories: dict[str, _ProductCategory]
-    ) -> set[str]:
-        """Return the IDs of the categories selected by `category_ids`."""
-        selected = set()
-        unknown_ids = []
-        for requested_id in category_ids:
-            category_id = requested_id.removesuffix("+")
-            category = categories.get(category_id)
-            if category is None:
-                # The search API returns unrelated products for an unknown
-                # category, so reject those.
-                unknown_ids.append(category_id)
-            elif category_id == requested_id:
-                selected.add(category_id)
-            else:
-                selected.update(cat.id for cat, _ in category.iter_preorder(1))
-
-        if unknown_ids:
-            raise UnknownCategoryError(unknown_ids)
-
-        return selected
 
     def _is_selected(self, category: _ProductCategory, level: int) -> bool:
         if self._category_ids is not None:
