@@ -323,7 +323,7 @@ class ProductInventory(Iterable):
         category_levels_to_scrape: list[int] | None,
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
-        on_category_start: Callable[[str], None] | None = None,
+        on_page: Callable[[str, int, int, int], None] | None = None,
         category_ids: Sequence[str] | None = None,
     ):
         """If `category_ids` is given, scrape those categories only, and ignore
@@ -333,10 +333,11 @@ class ProductInventory(Iterable):
 
         Raise UnknownCategoryError if some of `category_ids` don't exist.
 
-        `on_category_start` is called with the full name of each category, before
-        its products are yielded."""
+        `on_page` is called for each page of products received, before its
+        products are yielded, with the full name of the category, its level in the
+        category tree, the page number and the number of pages of the category."""
         self._fetcher = fetcher
-        self._on_category_start = on_category_start
+        self._on_page = on_page
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
         # The Triangle product listing API seems to have an internal limit
@@ -430,9 +431,6 @@ class ProductInventory(Iterable):
 
             num_categories_scraped += 1
 
-            if self._on_category_start is not None:
-                self._on_category_start(cat.full_name)
-
             page = 1
             num_pages = None
 
@@ -447,13 +445,18 @@ class ProductInventory(Iterable):
                 except FetcherUnavailableError:
                     raise
                 except Exception as e:
-                    logger.warning(f"Page request failed with exception: {e}")
+                    logger.warning(
+                        f"Request of page {page} of category {cat.full_name} failed with exception: {e}"
+                    )
                     continue
 
                 response = response.json(parse_float=decimal.Decimal)
 
                 if num_pages is None:
                     num_pages = int(response["pagination"]["total"])
+
+                if self._on_page is not None:
+                    self._on_page(cat.full_name, level, page, num_pages)
 
                 for product in response["products"]:
                     assert product["type"] == "PRODUCT"

@@ -124,3 +124,29 @@ def test_unknown_category(monkeypatch: pytest.MonkeyPatch):
         triangle.ProductInventory(
             fetch.CurlFetcher(), None, category_ids=["X", "A", "Y+"]
         )
+
+
+def test_page_callback(monkeypatch: pytest.MonkeyPatch):
+    _fake_api(monkeypatch)
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        body = {"pagination": {"total": 2}, "products": []}
+        return fetch.Response(200, json.dumps(body))
+
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    pages = []
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_ids=["B", "C"],
+        on_page=lambda *args: pages.append(args),
+    )
+    assert list(inventory) == []
+    assert pages == [
+        ("A > B", 2, 1, 2),
+        ("A > B", 2, 2, 2),
+        ("C", 1, 1, 2),
+        ("C", 1, 2, 2),
+    ]
