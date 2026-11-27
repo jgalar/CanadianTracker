@@ -8,6 +8,7 @@ import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Callable, Generator, Optional, Tuple
 
+from canadiantracker import tjson
 from canadiantracker.fetch import Fetcher, FetcherUnavailableError, Response
 
 logger = logging.getLogger(__name__)
@@ -180,36 +181,44 @@ class Product:
         self._raw_payload = raw_payload
 
     @classmethod
-    def from_search_result(cls, result: dict) -> Product:
-        """Create a Product from an entry of a product search response.
-
-        The response must have been decoded with floats as Decimal."""
-        is_multi_sku = result.get("isMultiSku")
+    def from_search_result(cls, result: tjson.ObjVal) -> Product:
+        """Create a Product from an entry of a product search response."""
+        multi_sku_val = result.opt_at("isMultiSku", tjson.BoolVal)
+        is_multi_sku = None if multi_sku_val is None else multi_sku_val.val
         sku = None
         price = None
 
         # Search results describe the SKU and price of single-SKU products.
         if is_multi_sku is False:
-            formatted_code = result.get("skuId") or ""
-            extra_info = result.get("extraInfo") or []
+            formatted_code_val = result.opt_at("skuId", tjson.StrVal)
+            formatted_code = (
+                "" if formatted_code_val is None else formatted_code_val.val
+            )
+            extra_info = result.opt_at("extraInfo", tjson.ArrayVal)
 
             # The last character is a digit, or "B" for balloon bouquets.
             if re.fullmatch(r"\d{3}-\d{4}-[\dB]", formatted_code) and extra_info:
-                sku = Sku(extra_info[0]["skuId"], formatted_code)
-                value = (result.get("currentPrice") or {}).get("value")
-                if value is not None:
-                    price = decimal.Decimal(value)
+                code = extra_info.at(0, tjson.ObjVal).at("skuId", tjson.StrVal)
+                sku = Sku(code.val, formatted_code)
+                current_price = result.opt_at("currentPrice", tjson.ObjVal)
+                if current_price is not None:
+                    value = current_price.opt_at("value", tjson.NumberVal)
+                    if value is not None:
+                        price = value.as_decimal
+
+        badges = result.at("badges", tjson.ArrayVal).iter(tjson.StrVal)
+        on_sale = result.opt_at("isOnSale", tjson.BoolVal)
 
         return cls(
-            code=result["code"],
-            name=result["title"],
-            is_in_clearance="CLEARANCE" in result["badges"],
-            url=result["url"],
+            code=result.at("code", tjson.StrVal).val,
+            name=result.at("title", tjson.StrVal).val,
+            is_in_clearance=any(badge.val == "CLEARANCE" for badge in badges),
+            url=result.at("url", tjson.StrVal).val,
             is_multi_sku=is_multi_sku,
             sku=sku,
             price=price,
-            in_promo=bool(result.get("isOnSale")),
-            raw_payload=str(result),
+            in_promo=on_sale is not None and on_sale.val,
+            raw_payload=str(result.raw),
         )
 
     @property
@@ -285,30 +294,33 @@ class Sku:
 class PriceInfo:
     """Price and availability info for a SKU returned by the Triangle API."""
 
-    def __init__(self, result: dict):
-        self._raw_payload = result
+    def __init__(self, result: tjson.ObjVal):
+        self._result = result
 
     @property
     def price(self) -> decimal.Decimal | None:
-        current_price = self._raw_payload["currentPrice"]
-        if current_price is None:
+        current_price = self._result.at("currentPrice", tjson.Val)
+        if isinstance(current_price, tjson.NullVal):
             return None
 
-        value = current_price["value"]
-        assert type(value) in [decimal.Decimal, int]
-        return decimal.Decimal(value)
+        return (
+            self._result.at("currentPrice", tjson.ObjVal)
+            .at("value", tjson.NumberVal)
+            .as_decimal
+        )
 
     @property
     def code(self) -> str:
-        return self._raw_payload["code"]
+        return self._result.at("code", tjson.StrVal).val
 
     @property
     def in_promo(self) -> bool:
-        return self._raw_payload["priceValidUntil"] is not None
+        valid_until = self._result.at("priceValidUntil", tjson.Val)
+        return not isinstance(valid_until, tjson.NullVal)
 
     @property
     def raw_payload(self) -> str:
-        return str(self._raw_payload)
+        return str(self._result.raw)
 
     def __repr__(self) -> str:
         return str(self.__dict__)
@@ -383,6 +395,11 @@ class PageProgress:
     # Page within all the categories being scraped.
     total_page: int
     num_total_pages: int
+
+
+def _num_pages(listing: tjson.ObjVal) -> int:
+    """Number of pages of a category, as given by a page of its listing."""
+    return listing.at("pagination", tjson.ObjVal).at("total", tjson.IntVal).val
 
 
 def _num_listing_requests(num_pages: int, max_pages: int) -> int:
@@ -480,18 +497,24 @@ class ProductInventory(Iterable):
             logger.error(response.text)
             raise RuntimeError("Failed to get category list")
 
-        def _handle_categories(raw: list[dict]) -> list[_ProductCategory]:
-            def _handle_one_category(raw: dict) -> _ProductCategory:
-                subcats = _handle_categories(raw["subcategories"])
-                return _ProductCategory(raw["id"], raw["name"], subcats)
+        def _handle_categories(raw: tjson.ArrayVal) -> list[_ProductCategory]:
+            def _handle_one_category(raw: tjson.ObjVal) -> _ProductCategory:
+                subcats = _handle_categories(raw.at("subcategories", tjson.ArrayVal))
+                return _ProductCategory(
+                    raw.at("id", tjson.StrVal).val,
+                    raw.at("name", tjson.StrVal).val,
+                    subcats,
+                )
 
             cats = []
-            for c in raw:
+            for c in raw.iter(tjson.ObjVal):
                 cats.append(_handle_one_category(c))
             cats.sort(key=lambda category: category.name)
             return cats
 
-        categories = _handle_categories(response.json()["categories"])
+        categories = _handle_categories(
+            response.json().at("categories", tjson.ArrayVal)
+        )
         return _ProductCategories(categories)
 
     def _is_selected(self, category: _ProductCategory, level: int) -> bool:
@@ -537,7 +560,7 @@ class ProductInventory(Iterable):
         first_pages: list[tuple[Response | None, int]] = []
         for index, (cat, _) in enumerate(categories, start=1):
             response = self._request_page(cat, 1)
-            num_pages = int(response.json()["pagination"]["total"])
+            num_pages = _num_pages(response.json())
             first_pages.append((response, num_pages))
 
             if self._on_page_count is not None:
@@ -571,21 +594,22 @@ class ProductInventory(Iterable):
                     )
                     response = self._request_page(cat, page)
 
-                listing = response.json(parse_float=decimal.Decimal)
+                listing = response.json()
+                products = listing.at("products", tjson.ArrayVal)
 
                 # The API was observed to occasionally return an empty page in
                 # the middle of a listing, and the full page when asked again.
                 tries += 1
-                if best_response is None or len(listing["products"]) > len(
-                    best_response["products"]
+                if best_response is None or len(products) > len(
+                    best_response.at("products", tjson.ArrayVal)
                 ):
                     best_response = listing
 
-                num_products = len(best_response["products"])
+                num_products = len(best_response.at("products", tjson.ArrayVal))
                 # The number of pages can change while scraping.  An empty page is
                 # not trusted to tell.
                 if num_products > 0:
-                    new_num_pages = int(best_response["pagination"]["total"])
+                    new_num_pages = _num_pages(best_response)
                     num_total_pages += _num_listing_requests(
                         new_num_pages, self._dev_max_pages_per_category
                     ) - _num_listing_requests(
@@ -595,7 +619,7 @@ class ProductInventory(Iterable):
 
                 if page < num_pages and num_products < _PRODUCTS_PER_PAGE:
                     logger.warning(
-                        f"Page {page}/{num_pages} of category {cat.full_name} has {len(listing['products'])} products instead of {_PRODUCTS_PER_PAGE} (try {tries}/{_INCOMPLETE_PAGE_TRIES})"
+                        f"Page {page}/{num_pages} of category {cat.full_name} has {len(products)} products instead of {_PRODUCTS_PER_PAGE} (try {tries}/{_INCOMPLETE_PAGE_TRIES})"
                     )
                     if tries < _INCOMPLETE_PAGE_TRIES:
                         time.sleep(_INCOMPLETE_PAGE_DELAY)
@@ -625,8 +649,10 @@ class ProductInventory(Iterable):
                         )
                     )
 
-                for product in listing["products"]:
-                    assert product["type"] == "PRODUCT"
+                for product in listing.at("products", tjson.ArrayVal).iter(
+                    tjson.ObjVal
+                ):
+                    assert product.at("type", tjson.StrVal).val == "PRODUCT"
 
                     yield Product.from_search_result(product)
 
@@ -668,14 +694,17 @@ class SkusInventory(Iterable):
                 time.sleep(5)
                 continue
 
-            resp = resp.json()
             # Some stale products didn't have a skus list in the response.  The
             # CT website was broken for those, so we just ignore them.
-            if "skus" not in resp or resp["skus"] is None:
+            skus = resp.json().opt_at("skus", tjson.ArrayVal)
+            if skus is None:
                 return
 
-            for sku in resp["skus"]:
-                yield Sku(sku["code"], sku["formattedCode"])
+            for sku in skus.iter(tjson.ObjVal):
+                yield Sku(
+                    sku.at("code", tjson.StrVal).val,
+                    sku.at("formattedCode", tjson.StrVal).val,
+                )
 
             return
 
@@ -752,11 +781,10 @@ class PriceFetcher(Iterable):
         sku_codes: Sequence[str],
     ) -> Sequence[PriceInfo]:
         try:
-            response_skus = self._request_price_infos(sku_codes).json(
-                parse_float=decimal.Decimal
-            )["skus"]
+            response = self._request_price_infos(sku_codes).json()
+            response_skus = response.at("skus", tjson.ArrayVal)
             logger.debug(f"Received {len(response_skus)} price infos")
-            return [PriceInfo(price_info) for price_info in response_skus]
+            return [PriceInfo(sku) for sku in response_skus.iter(tjson.ObjVal)]
 
         except _PriceQueryException as batch_query_exception:
             logger.warning(

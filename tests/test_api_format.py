@@ -1,8 +1,12 @@
 import pytest
 from click.testing import CliRunner
 
-from canadiantracker import fetch, triangle
+from canadiantracker import fetch, tjson, triangle
 from canadiantracker.cli import api_format, cli
+
+
+def _obj(value: dict) -> tjson.ObjVal:
+    return tjson.wrap(value, expected_type=tjson.ObjVal)
 
 
 def test_categories_tree():
@@ -15,7 +19,7 @@ def test_categories_tree():
             category("A", category("C"), category("B", category("F"))),
         ]
     }
-    assert api_format.format_categories(response) == [
+    assert api_format.format_categories(_obj(response)) == [
         "Categories",
         "├── A (a)",
         "│   ├── B (b)",
@@ -40,7 +44,7 @@ def test_category_products_prices():
             product("4", {"value": None, "minPrice": 4.99, "maxPrice": None}),
         ],
     }
-    assert api_format.format_category_products(response, 1) == [
+    assert api_format.format_category_products(_obj(response), 1) == [
         "4 products, page 1 of 1",
         "",
         "CODE  PRICE         NAME",

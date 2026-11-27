@@ -2,23 +2,32 @@
 
 Each function takes a decoded response and returns the lines to print."""
 
+from canadiantracker import tjson
 
-def _format_price(price: dict | None) -> str:
+
+def _opt_str(obj: tjson.ObjVal, key: str) -> str | None:
+    """Return the string having the key `key`, if any."""
+    val = obj.opt_at(key, tjson.StrVal)
+    return None if val is None else val.val
+
+
+def _format_price(price: tjson.ObjVal | None) -> str:
     """Format a price object, as found in various responses."""
     if price is None:
         return "-"
 
-    if price.get("value") is not None:
-        return f"${price['value']:.2f}"
+    value = price.opt_at("value", tjson.NumberVal)
+    if value is not None:
+        return f"${value.as_decimal:.2f}"
 
-    low = price.get("minPrice")
-    high = price.get("maxPrice")
+    low = price.opt_at("minPrice", tjson.NumberVal)
+    high = price.opt_at("maxPrice", tjson.NumberVal)
     if low is not None and high is not None:
-        return f"${low:.2f}-${high:.2f}"
+        return f"${low.as_decimal:.2f}-${high.as_decimal:.2f}"
 
     # Products with multiple SKUs may only give the lowest price.
     if low is not None:
-        return f"from ${low:.2f}"
+        return f"from ${low.as_decimal:.2f}"
 
     return "-"
 
@@ -33,32 +42,51 @@ def _format_table(header: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[
     ]
 
 
-def format_categories(response: dict) -> list[str]:
+def format_categories(response: tjson.ObjVal) -> list[str]:
     """Format the category tree, drawn like the output of the `tree` command."""
     lines = ["Categories"]
 
-    def add(categories: list[dict], prefix: str):
-        ordered = sorted(categories, key=lambda c: c["name"])
+    def add(categories: tjson.ArrayVal, prefix: str):
+        ordered = sorted(
+            categories.iter(tjson.ObjVal),
+            key=lambda c: c.at("name", tjson.StrVal).val,
+        )
         for index, category in enumerate(ordered):
             last = index == len(ordered) - 1
             branch = "└── " if last else "├── "
-            lines.append(f"{prefix}{branch}{category['name']} ({category['id']})")
-            add(category["subcategories"], prefix + ("    " if last else "│   "))
+            name = category.at("name", tjson.StrVal)
+            category_id = category.at("id", tjson.StrVal)
+            lines.append(f"{prefix}{branch}{name} ({category_id})")
+            add(
+                category.at("subcategories", tjson.ArrayVal),
+                prefix + ("    " if last else "│   "),
+            )
 
-    add(response["categories"], "")
+    add(response.at("categories", tjson.ArrayVal), "")
     return lines
 
 
-def format_category_products(response: dict, page: int) -> list[str]:
+def format_category_products(response: tjson.ObjVal, page: int) -> list[str]:
     """Format one page of the products of a category."""
-    products = response.get("products") or []
-    num_pages = response.get("pagination", {}).get("total")
-    lines = [f"{response['resultCount']} products, page {page} of {num_pages}"]
+    products = response.opt_at("products", tjson.ArrayVal)
+    pagination = response.opt_at("pagination", tjson.ObjVal)
+    num_pages = None
+    if pagination is not None:
+        total = pagination.opt_at("total", tjson.IntVal)
+        if total is not None:
+            num_pages = total.val
+
+    count = response.at("resultCount", tjson.IntVal).val
+    lines = [f"{count} products, page {page} of {num_pages}"]
 
     if products:
         rows = [
-            (p["code"], _format_price(p.get("currentPrice")), p["title"])
-            for p in products
+            (
+                p.at("code", tjson.StrVal).val,
+                _format_price(p.opt_at("currentPrice", tjson.ObjVal)),
+                p.at("title", tjson.StrVal).val,
+            )
+            for p in products.iter(tjson.ObjVal)
         ]
         lines.append("")
         lines += _format_table(("CODE", "PRICE", "NAME"), rows)
@@ -66,30 +94,41 @@ def format_category_products(response: dict, page: int) -> list[str]:
     return lines
 
 
-def format_product(response: dict) -> list[str]:
+def format_product(response: tjson.ObjVal) -> list[str]:
     """Format the description of a product and its SKUs."""
+    brand = response.opt_at("brand", tjson.ObjVal)
+    categories: list[str] = []
+    breadcrumbs = response.opt_at("breadcrumbList", tjson.ArrayVal)
+    if breadcrumbs is not None:
+        # The last breadcrumb is the product itself.
+        categories = [
+            b.at("label", tjson.StrVal).val
+            for b in breadcrumbs.iter(tjson.ObjVal)
+            if _opt_str(b, "categoryId")
+        ]
+
     fields = [
-        ("Name", response["name"]),
-        ("Code", response["code"]),
-        ("Brand", (response.get("brand") or {}).get("label")),
-        (
-            "Category",
-            # The last breadcrumb is the product itself.
-            " > ".join(
-                b["label"]
-                for b in response.get("breadcrumbList") or []
-                if b.get("categoryId")
-            ),
-        ),
-        ("Price", _format_price(response.get("currentPrice"))),
-        ("URL", response.get("pdpUrl")),
+        ("Name", response.at("name", tjson.StrVal).val),
+        ("Code", response.at("code", tjson.StrVal).val),
+        ("Brand", None if brand is None else _opt_str(brand, "label")),
+        ("Category", " > ".join(categories)),
+        ("Price", _format_price(response.opt_at("currentPrice", tjson.ObjVal))),
+        ("URL", _opt_str(response, "pdpUrl")),
     ]
     lines = [f"{name + ':':10}{value}" for name, value in fields if value]
 
-    rows = [
-        (sku["code"], sku["formattedCode"], sku.get("name") or "")
-        for sku in response.get("skus") or []
-    ]
+    rows: list[tuple[str, ...]] = []
+    skus = response.opt_at("skus", tjson.ArrayVal)
+    if skus is not None:
+        rows = [
+            (
+                sku.at("code", tjson.StrVal).val,
+                sku.at("formattedCode", tjson.StrVal).val,
+                _opt_str(sku, "name") or "",
+            )
+            for sku in skus.iter(tjson.ObjVal)
+        ]
+
     lines.append("")
     if rows:
         lines += _format_table(("SKU", "FORMATTED", "NAME"), rows)
@@ -99,16 +138,16 @@ def format_product(response: dict) -> list[str]:
     return lines
 
 
-def format_prices(response: dict) -> list[str]:
+def format_prices(response: tjson.ObjVal) -> list[str]:
     """Format the price of some SKUs."""
     rows = [
         (
-            sku["code"],
-            _format_price(sku.get("currentPrice")),
-            _format_price(sku.get("originalPrice")),
-            sku.get("priceValidUntil") or "-",
+            sku.at("code", tjson.StrVal).val,
+            _format_price(sku.opt_at("currentPrice", tjson.ObjVal)),
+            _format_price(sku.opt_at("originalPrice", tjson.ObjVal)),
+            _opt_str(sku, "priceValidUntil") or "-",
         )
-        for sku in response["skus"]
+        for sku in response.at("skus", tjson.ArrayVal).iter(tjson.ObjVal)
     ]
     if not rows:
         return ["No prices"]
