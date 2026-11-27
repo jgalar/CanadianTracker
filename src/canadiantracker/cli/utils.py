@@ -1,6 +1,10 @@
+import contextlib
 import logging
+import signal
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
+from types import FrameType
 from typing import Annotated, NoReturn
 
 import sqlalchemy.exc
@@ -29,6 +33,27 @@ def fail(message: str) -> NoReturn:
     """Print the error `message` and exit with a failure status."""
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(1)
+
+
+@contextlib.contextmanager
+def delayed_interrupt() -> Iterator[None]:
+    """Delay the effect of Ctrl-C until the end of the block.
+
+    Use around database writes: interrupting a flush rolls back the whole
+    transaction, losing all the changes not committed yet."""
+    interrupted = False
+
+    def handle_sigint(signo: int, frame: FrameType | None):
+        nonlocal interrupted
+        interrupted = True
+
+    previous_handler = signal.signal(signal.SIGINT, handle_sigint)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+        if interrupted:
+            signal.raise_signal(signal.SIGINT)
 
 
 def get_fetcher(context: typer.Context) -> fetch.Fetcher:
@@ -81,7 +106,8 @@ def get_product_repository_from_sqlite_file_auto_upgrade(
     # be finalized first, which rolls the changes back.
     def commit():
         try:
-            repository.commit()
+            with delayed_interrupt():
+                repository.commit()
         except sqlalchemy.exc.SQLAlchemyError as e:
             # Don't hide the error which ended the command.
             logger.warning(f"Failed to commit the changes: {e}")
