@@ -1,6 +1,5 @@
 """The `ct` command."""
 
-import logging
 import pathlib
 from typing import Annotated, Literal
 
@@ -8,7 +7,15 @@ import typer
 import typer.core
 
 from canadiantracker import fetch
-from canadiantracker.cli import api, price_history, prune_samples, scrape, serve, utils
+from canadiantracker.cli import (
+    api,
+    console,
+    price_history,
+    prune_samples,
+    scrape,
+    serve,
+    utils,
+)
 
 _DEFAULT_CHROMIUM_PROFILE = pathlib.Path("chromium-profile")
 
@@ -60,9 +67,7 @@ def main(
 
     Use --help on any of the commands for more information on their role and options.
     """
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO, filename=log_file
-    )
+    console.configure_logging(debug, log_file)
     context.obj = utils.FetchOptions(
         backend=fetch_backend,
         chromium_profile=str(chromium_profile),
