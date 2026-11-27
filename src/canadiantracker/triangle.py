@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import decimal
 import logging
+import re
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Callable, Generator, Optional, Tuple
@@ -146,11 +147,59 @@ def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Re
 class Product:
     """A product returned by the Triangle API."""
 
-    def __init__(self, code: str, name: str, is_in_clearance: bool, url: str):
+    def __init__(
+        self,
+        code: str,
+        name: str,
+        is_in_clearance: bool,
+        url: str,
+        is_multi_sku: bool | None = None,
+        sku: Sku | None = None,
+        price: decimal.Decimal | None = None,
+        in_promo: bool = False,
+        raw_payload: str = "",
+    ):
         self._code = code
         self._name = name
         self._is_in_clearance = is_in_clearance
         self._url = url
+        self._is_multi_sku = is_multi_sku
+        self._sku = sku
+        self._price = price
+        self._in_promo = in_promo
+        self._raw_payload = raw_payload
+
+    @classmethod
+    def from_search_result(cls, result: dict) -> Product:
+        """Create a Product from an entry of a product search response.
+
+        The response must have been decoded with floats as Decimal."""
+        is_multi_sku = result.get("isMultiSku")
+        sku = None
+        price = None
+
+        # Search results describe the SKU and price of single-SKU products.
+        if is_multi_sku is False:
+            formatted_code = result.get("skuId") or ""
+            extra_info = result.get("extraInfo") or []
+
+            if re.fullmatch(r"\d{3}-\d{4}-\d", formatted_code) and extra_info:
+                sku = Sku(extra_info[0]["skuId"], formatted_code)
+                value = (result.get("currentPrice") or {}).get("value")
+                if value is not None:
+                    price = decimal.Decimal(value)
+
+        return cls(
+            code=result["code"],
+            name=result["title"],
+            is_in_clearance="CLEARANCE" in result["badges"],
+            url=result["url"],
+            is_multi_sku=is_multi_sku,
+            sku=sku,
+            price=price,
+            in_promo=bool(result.get("isOnSale")),
+            raw_payload=str(result),
+        )
 
     @property
     def code(self) -> str:
@@ -167,6 +216,28 @@ class Product:
     @property
     def url(self) -> str:
         return self._url
+
+    @property
+    def is_multi_sku(self) -> bool | None:
+        return self._is_multi_sku
+
+    @property
+    def sku(self) -> Sku | None:
+        """The only SKU of a single-SKU product, if known."""
+        return self._sku
+
+    @property
+    def price(self) -> decimal.Decimal | None:
+        """The price of `sku`, if known."""
+        return self._price
+
+    @property
+    def in_promo(self) -> bool:
+        return self._in_promo
+
+    @property
+    def raw_payload(self) -> str:
+        return self._raw_payload
 
     def __repr__(self):
         props = {
@@ -326,7 +397,7 @@ class ProductInventory(Iterable):
                     logger.warning(f"Page request failed with exception: {e}")
                     continue
 
-                response = response.json()
+                response = response.json(parse_float=decimal.Decimal)
 
                 if num_pages is None:
                     num_pages = int(response["pagination"]["total"])
@@ -334,11 +405,7 @@ class ProductInventory(Iterable):
                 for product in response["products"]:
                     assert product["type"] == "PRODUCT"
 
-                    code = product["code"]
-                    url = product["url"]
-                    name = product["title"]
-                    is_in_clearance = "CLEARANCE" in product["badges"]
-                    yield Product(code, name, is_in_clearance, url)
+                    yield Product.from_search_result(product)
 
                 if (
                     self._dev_max_pages_per_category != 0
