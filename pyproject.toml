@@ -20,6 +20,7 @@ curl-cffi = "^0.13.0"
 alembic = "^1.17.2"
 websockets = "^15.0"
 typer = "^0.29.3"
+rich = "^15.0.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0.1"
