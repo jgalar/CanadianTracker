@@ -1,9 +1,11 @@
 import decimal
 import json
 import pathlib
+import signal
 from collections.abc import Callable, Iterator
 
 import pytest
+import sqlalchemy.event
 from typer.testing import CliRunner
 
 from canadiantracker import fetch, storage, triangle
@@ -146,3 +148,35 @@ def test_products_categories(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.
     product = repository.get_product_by_code("1234567P")
     assert product
     assert sorted(link.category.id for link in product.category_links) == ["A", "B"]
+
+
+def test_products_interrupt_while_writing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    def inventory() -> Iterator[triangle.Product]:
+        yield triangle.Product("1234567P", "First", False, "/first")
+        yield triangle.Product("7654321P", "Second", False, "/second")
+
+    def interrupt(
+        connection: object,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        *_: object,
+    ):
+        if statement.startswith("INSERT INTO products_static") and "Second" in str(
+            parameters
+        ):
+            signal.raise_signal(signal.SIGINT)
+
+    _fake_inventory(monkeypatch, inventory)
+    db_path = str(tmp_path / "inventory.db")
+    sqlalchemy.event.listen(sqlalchemy.Engine, "before_cursor_execute", interrupt)
+    try:
+        result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
+    finally:
+        sqlalchemy.event.remove(sqlalchemy.Engine, "before_cursor_execute", interrupt)
+
+    assert result.exit_code == 130
+    repository = storage.ProductRepository(db_path)
+    assert sorted(p.code for p in repository.products()) == ["1234567P", "7654321P"]

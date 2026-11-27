@@ -154,7 +154,9 @@ def scrape_products(
     except triangle.InvalidCategorySelectorError as e:
         utils.fail(str(e))
 
-    summary.category_sync = repository.sync_categories(inventory.iter_categories())
+    with utils.delayed_interrupt():
+        summary.category_sync = repository.sync_categories(inventory.iter_categories())
+        repository.flush()
 
     # Products that could not be added, by code: a product can be listed in
     # several categories.
@@ -166,7 +168,9 @@ def scrape_products(
         for index, product in enumerate(inventory, start=1):
             summary.num_entries = index
             typer.echo(f"  [{index}] {product.code} {product.name}")
-            _add_product(repository, product, failures, summary)
+            with utils.delayed_interrupt():
+                _add_product(repository, product, failures, summary)
+                repository.flush()
         outcome = "completed"
     except KeyboardInterrupt:
         outcome = "interrupted"
@@ -317,7 +321,9 @@ def scrape_skus(
 
         try:
             for sku in triangle.SkusInventory(fetcher, product.code):
-                repository.add_sku(product, sku.code, sku.formatted_code)
+                with utils.delayed_interrupt():
+                    repository.add_sku(product, sku.code, sku.formatted_code)
+                    repository.flush()
         except triangle.NoSuchProductException:
             logger.debug(f"Product {product} no longer exists")
         except triangle.UnknownProductErrorException:
@@ -365,6 +371,8 @@ def scrape_prices(
             continue
 
         typer.echo(f"[{index}] {info.code} ${info.price:.2f}")
-        repository.add_product_price_sample(
-            info.code, info.price, info.in_promo, info.raw_payload, discard_equal
-        )
+        with utils.delayed_interrupt():
+            repository.add_product_price_sample(
+                info.code, info.price, info.in_promo, info.raw_payload, discard_equal
+            )
+            repository.flush()
