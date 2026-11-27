@@ -142,7 +142,7 @@ def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Re
     headers = _base_headers.copy()
     headers["content-type"] = "application/json"
 
-    body = {
+    body: dict[str, object] = {
         "skus": [
             {
                 "code": sku_code,
