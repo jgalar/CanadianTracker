@@ -57,6 +57,13 @@ Alternatively, list the products of specific categories, whose IDs are shown by
 
   $ poetry run ct scrape products --db-path inventory.sqlite DC0001337 DC0001812
 
+An ID selects that category only.  Follow it with ``+`` to also list the
+products of all its subcategories, at any depth:
+
+.. code-block:: console
+
+  $ poetry run ct scrape products --db-path inventory.sqlite DC0000001+
+
 ``scrape products`` also records the SKU and current price of the products
 having a single SKU, which ``scrape skus`` then skips.
 

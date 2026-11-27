@@ -327,7 +327,8 @@ class ProductInventory(Iterable):
         category_ids: Sequence[str] | None = None,
     ):
         """If `category_ids` is given, scrape those categories only, and ignore
-        `category_levels_to_scrape`.  Otherwise, scrape the categories of the
+        `category_levels_to_scrape`.  An ID followed by "+" also selects all the
+        descendants of the category.  Otherwise, scrape the categories of the
         given levels, or all of them if it is None.
 
         Raise UnknownCategoryError if some of `category_ids` don't exist.
@@ -353,20 +354,14 @@ class ProductInventory(Iterable):
         # all levels.  But this is very expensive (there are 5 levels of categories
         # at the time of writing), so the caller chooses which levels to scrape.
         self._categories = self._fetch_categories()
-        known_ids = set()
+        categories = {}
         for cat, level in self._categories.iter_preorder():
             logger.debug(f"[{level}] {cat.id} - {cat.full_name}")
-            known_ids.add(cat.id)
+            categories[cat.id] = cat
 
-        # The search API returns unrelated products for an unknown category, so
-        # reject those here.
         self._category_ids = None
         if category_ids is not None:
-            unknown_ids = [i for i in category_ids if i not in known_ids]
-            if unknown_ids:
-                raise UnknownCategoryError(unknown_ids)
-
-            self._category_ids = set(category_ids)
+            self._category_ids = self._expand_category_ids(category_ids, categories)
 
         self._category_levels_to_scrape = category_levels_to_scrape
         logger.debug(f"Category levels to scrape: {self._category_levels_to_scrape}")
@@ -392,6 +387,30 @@ class ProductInventory(Iterable):
 
         categories = _handle_categories(response.json()["categories"])
         return _ProductCategories(categories)
+
+    @staticmethod
+    def _expand_category_ids(
+        category_ids: Sequence[str], categories: dict[str, _ProductCategory]
+    ) -> set[str]:
+        """Return the IDs of the categories selected by `category_ids`."""
+        selected = set()
+        unknown_ids = []
+        for requested_id in category_ids:
+            category_id = requested_id.removesuffix("+")
+            category = categories.get(category_id)
+            if category is None:
+                # The search API returns unrelated products for an unknown
+                # category, so reject those.
+                unknown_ids.append(category_id)
+            elif category_id == requested_id:
+                selected.add(category_id)
+            else:
+                selected.update(cat.id for cat, _ in category.iter_preorder(1))
+
+        if unknown_ids:
+            raise UnknownCategoryError(unknown_ids)
+
+        return selected
 
     def _is_selected(self, category: _ProductCategory, level: int) -> bool:
         if self._category_ids is not None:
