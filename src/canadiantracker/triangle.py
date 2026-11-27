@@ -408,6 +408,7 @@ class ProductInventory(Iterable):
         category_selectors: Sequence[str] | None = None,
         on_incomplete_page: Callable[[str, int, int, int], None] | None = None,
         on_page_count: Callable[[str, int, int, int], None] | None = None,
+        on_categories: Callable[[list[tuple[str, int]]], None] | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -416,7 +417,10 @@ class ProductInventory(Iterable):
 
         Raise InvalidCategorySelectorError if a selector matches nothing.
 
-        Iterating starts by getting the number of pages of each category to
+        Iterating first calls `on_categories` with the full name and level of
+        each category to scrape, in the order they get scraped.
+
+        It then gets the number of pages of each category to
         scrape, from its first page.  `on_page_count` is called for each of them,
         with the full name of the category, its number of pages, its index and the
         number of categories.  These first pages are kept, and not requested again
@@ -434,6 +438,7 @@ class ProductInventory(Iterable):
         self._on_page = on_page
         self._on_incomplete_page = on_incomplete_page
         self._on_page_count = on_page_count
+        self._on_categories = on_categories
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
         # The Triangle product listing API seems to have an internal limit
@@ -524,6 +529,9 @@ class ProductInventory(Iterable):
         ]
         if self._dev_max_categories != 0:
             categories = categories[: self._dev_max_categories]
+
+        if self._on_categories is not None:
+            self._on_categories([(cat.full_name, level) for cat, level in categories])
 
         # The first page of each category and its number of pages.
         first_pages: list[tuple[Response | None, int]] = []

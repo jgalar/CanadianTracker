@@ -138,6 +138,7 @@ def scrape_products(
             ),
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
+            on_categories=_print_categories,
             on_page_count=_print_page_count,
             on_page=_print_page_progress,
             category_selectors=categories or None,
@@ -165,6 +166,12 @@ def scrape_products(
         _print_summary(
             f"Failed to add {len(failures)} product(s)", list(failures.values())
         )
+
+
+def _print_categories(categories: list[tuple[str, int]]):
+    click.echo(f"Listing {len(categories)} categories:")
+    for name, level in categories:
+        click.echo(f"  {name} (level {level})")
 
 
 def _print_page_count(name: str, num_pages: int, index: int, num_categories: int):

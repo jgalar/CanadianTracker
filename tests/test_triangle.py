@@ -158,16 +158,19 @@ def test_page_callback(monkeypatch: pytest.MonkeyPatch):
         return fetch.Response(200, json.dumps(body))
 
     monkeypatch.setattr(triangle, "request_category_products", products)
+    categories = []
     counts = []
     pages = []
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
         category_selectors=["B", "C"],
+        on_categories=categories.append,
         on_page_count=lambda *args: counts.append(args),
         on_page=pages.append,
     )
     assert list(inventory) == []
+    assert categories == [[("A > B", 2), ("C", 1)]]
     assert counts == [("A > B", 2, 1, 2), ("C", 2, 2, 2)]
     assert pages == [
         triangle.PageProgress("A > B", 2, 1, 2, 1, 2, 1, 4),
