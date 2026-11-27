@@ -1,25 +1,19 @@
 import signal
 from types import FrameType
 
-import click
+import typer
 
 from canadiantracker import storage
 from canadiantracker.cli import utils
 
 
-@click.command(name="prune-samples", short_help="prune redundant samples")
-@click.option(
-    "--db-path",
-    required=True,
-    type=click.Path(),
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-def prune_samples(db_path: str):
+def prune_samples(context: typer.Context, db_path: utils.DbPathOption):
     """
     Delete the samples that don't correspond to a price change.
     """
-    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
+        context, db_path
+    )
     n_deleted = 0
     should_quit = False
 
@@ -34,7 +28,7 @@ def prune_samples(db_path: str):
     def show_item(item: storage._StorageProductSample | None) -> str:
         return f"Deleted: {n_deleted}"
 
-    with click.progressbar(
+    with typer.progressbar(
         repository.samples,
         repository.samples.count(),
         show_eta=False,

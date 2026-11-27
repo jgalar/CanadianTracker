@@ -1,24 +1,27 @@
 import logging
 import re
+from typing import Annotated
 
-import click
 import sqlalchemy.exc
+import typer
 
 from canadiantracker import storage, triangle
 from canadiantracker.cli import scrape_summary, utils
 
 logger = logging.getLogger(__name__)
 
+cli = typer.Typer(no_args_is_help=True, rich_markup_mode=None)
+
 
 def print_welcome():
-    click.echo(
-        click.style(
+    typer.echo(
+        typer.style(
             "Bienvenue chez Canadian Scraper",
             fg="green",
             bold=True,
         )
         + " / "
-        + click.style(
+        + typer.style(
             "Welcome to Canadian Scraper",
             fg="red",
             bold=True,
@@ -26,8 +29,8 @@ def print_welcome():
     )
 
 
-@click.group(name="scrape", short_help="fetch data from the retailer")
-def cli():
+@cli.callback()
+def scrape():
     """
     Fetch the inventory and prices from the retailer.
 
@@ -46,59 +49,50 @@ def cli():
     print_welcome()
 
 
-def validate_category_levels(
-    ctx: click.Context, param: click.Parameter, value: str | None
-) -> str | list[int] | None:
-    """Parse the category levels argument, a comma-separated list of integers or
-    "all".  Return the value unchanged if it is "all" or not given."""
+def _parse_category_levels(value: str | None) -> list[int] | None:
+    """Parse the category levels option, a comma-separated list of integers or
+    "all".  Return None, meaning all levels, if it is "all" or not given."""
     if value is None or value == "all":
-        return value
+        return None
 
     if not re.fullmatch(r"\d+(,\d+)*", value):
-        raise click.BadParameter(
-            'format must be "all" or a comma-separated list of integers'
+        raise typer.BadParameter(
+            'format must be "all" or a comma-separated list of integers',
+            param_hint="'--category-levels'",
         )
 
     return [int(x) for x in value.split(",")]
 
 
 @cli.command(name="products", short_help="fetch static product properties")
-@click.option(
-    "--db-path",
-    required=True,
-    type=click.Path(),
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-@click.option(
-    "--category-levels",
-    "category_levels",
-    type=str,
-    callback=validate_category_levels,
-    metavar="LEVELS",
-    help='Comma-separated list of category levels to scrape, or "all" (the default)',
-)
-@click.argument("categories", nargs=-1)
-@click.option(
-    "--dev-max-categories",
-    type=int,
-    default=0,
-    help="Maximum number of categories to fetch (developer option)",
-    metavar="NUM",
-)
-@click.option(
-    "--dev-max-pages-per-category",
-    default=0,
-    type=int,
-    help="Maximum number of pages to fetch per category (developer option)",
-    metavar="NUM",
-)
 def scrape_products(
-    db_path: str,
-    category_levels: str | list[int] | None,
-    categories: tuple[str, ...],
-    dev_max_categories: int,
-    dev_max_pages_per_category: int,
+    context: typer.Context,
+    db_path: utils.DbPathOption,
+    categories: Annotated[
+        list[str] | None, typer.Argument(metavar="CATEGORIES")
+    ] = None,
+    category_levels: Annotated[
+        str | None,
+        typer.Option(
+            metavar="LEVELS",
+            help="Comma-separated list of category levels to scrape, "
+            'or "all" (the default)',
+        ),
+    ] = None,
+    dev_max_categories: Annotated[
+        int,
+        typer.Option(
+            metavar="NUM",
+            help="Maximum number of categories to fetch (developer option)",
+        ),
+    ] = 0,
+    dev_max_pages_per_category: Annotated[
+        int,
+        typer.Option(
+            metavar="NUM",
+            help="Maximum number of pages to fetch per category (developer option)",
+        ),
+    ] = 0,
 ):
     """
     Fetch static product properties.
@@ -128,21 +122,21 @@ def scrape_products(
 
     A summary is shown at the end, even if the scrape is interrupted.
     """
+    levels = _parse_category_levels(category_levels)
     if categories and category_levels is not None:
-        raise click.UsageError(
-            "CATEGORIES and --category-levels can't be used together"
+        raise typer.BadParameter(
+            "can't be used with --category-levels", param_hint="'CATEGORIES'"
         )
 
-    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
+        context, db_path
+    )
     incomplete_pages: list[str] = []
     summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
     try:
         inventory = triangle.ProductInventory(
-            utils.get_fetcher(),
-            # None means all levels.
-            category_levels_to_scrape=(
-                category_levels if isinstance(category_levels, list) else None
-            ),
+            utils.get_fetcher(context),
+            category_levels_to_scrape=levels,
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
             on_categories=_print_categories,
@@ -158,7 +152,7 @@ def scrape_products(
             ),
         )
     except triangle.InvalidCategorySelectorError as e:
-        raise click.ClickException(str(e)) from e
+        utils.fail(str(e))
 
     summary.category_sync = repository.sync_categories(inventory.iter_categories())
 
@@ -171,7 +165,7 @@ def scrape_products(
     try:
         for index, product in enumerate(inventory, start=1):
             summary.num_entries = index
-            click.echo(f"  [{index}] {product.code} {product.name}")
+            typer.echo(f"  [{index}] {product.code} {product.name}")
             _add_product(repository, product, failures, summary)
         outcome = "completed"
     except KeyboardInterrupt:
@@ -197,24 +191,24 @@ def _print_summary(
         logger.warning(f"Failed to count the database entries: {e}")
         counts = None
 
-    click.echo()
+    typer.echo()
     for line in summary.format(outcome, counts):
-        click.echo(line)
+        typer.echo(line)
 
 
 def _print_categories(categories: list[tuple[str, int]]):
-    click.echo(f"Listing {len(categories)} categories:")
+    typer.echo(f"Listing {len(categories)} categories:")
     for name, level in categories:
-        click.echo(f"  {name} (level {level})")
+        typer.echo(f"  {name} (level {level})")
 
 
 def _print_page_count(name: str, num_pages: int, index: int, num_categories: int):
-    click.echo(f"Counting pages [{index}/{num_categories}] {name}: {num_pages} page(s)")
+    typer.echo(f"Counting pages [{index}/{num_categories}] {name}: {num_pages} page(s)")
 
 
 def _print_page_progress(progress: triangle.PageProgress):
     percentage = 100 * progress.total_page // progress.num_total_pages
-    click.echo(
+    typer.echo(
         f"[page {progress.total_page}/{progress.num_total_pages}, {percentage}%] "
         f"Category {progress.category_name} "
         f"(level {progress.category_level}, "
@@ -278,34 +272,32 @@ def _print_problems(title: str, problems: list[str]):
     if not problems:
         return
 
-    click.echo(f"\n{title}:")
+    typer.echo(f"\n{title}:")
     for problem in problems:
-        click.echo(f"  {problem}")
+        typer.echo(f"  {problem}")
 
 
 @cli.command(name="skus", short_help="fetch product SKUs")
-@click.option(
-    "--db-path",
-    required=True,
-    type=click.Path(),
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-@click.option(
-    "--products",
-    type=str,
-    default=None,
-    metavar="PRODUCTS",
-    help="Comma-separated list of product codes to scrape SKUs for",
-)
-def scrape_skus(db_path: str, products: str | None):
+def scrape_skus(
+    context: typer.Context,
+    db_path: utils.DbPathOption,
+    products: Annotated[
+        str | None,
+        typer.Option(
+            metavar="PRODUCTS",
+            help="Comma-separated list of product codes to scrape SKUs for",
+        ),
+    ] = None,
+):
     """
     Fetch product SKUs.
 
     Single-SKU products whose SKU is already known are skipped, unless selected
     with --products.
     """
-    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
+        context, db_path
+    )
 
     products_list: list[str] | None = None
     if products is not None:
@@ -318,10 +310,10 @@ def scrape_skus(db_path: str, products: str | None):
 
     count = products_query.count()
 
-    fetcher = utils.get_fetcher()
+    fetcher = utils.get_fetcher(context)
 
     for index, product in enumerate(products_query, start=1):
-        click.echo(f"[{index}/{count}] {product.code} {product.name}")
+        typer.echo(f"[{index}/{count}] {product.code} {product.name}")
 
         try:
             for sku in triangle.SkusInventory(fetcher, product.code):
@@ -333,46 +325,46 @@ def scrape_skus(db_path: str, products: str | None):
 
 
 @cli.command(name="prices", short_help="fetch current product prices")
-@click.option(
-    "--db-path",
-    required=True,
-    type=click.Path(),
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-@click.option(
-    "--older-than",
-    type=click.IntRange(min=0),
-    metavar="DAYS",
-    default=1,
-    show_default=True,
-    help="Skip SKUs having a price from the last DAYS calendar days, today included (0: skip none)",
-)
-@click.option(
-    "--discard-equal",
-    help="Discard the previous sample when it is not needed to record price changes",
-    is_flag=True,
-    show_default=True,
-    default=True,
-)
-def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
+def scrape_prices(
+    context: typer.Context,
+    db_path: utils.DbPathOption,
+    older_than: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            metavar="DAYS",
+            help="Skip SKUs having a price from the last DAYS calendar days, "
+            "today included (0: skip none)",
+        ),
+    ] = 1,
+    discard_equal: Annotated[
+        bool,
+        typer.Option(
+            "--discard-equal",
+            help="Discard the previous sample when it is not needed to record "
+            "price changes",
+        ),
+    ] = True,
+):
     """
     Fetch current product prices.
     """
-    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
+        context, db_path
+    )
 
     price_fetcher = triangle.PriceFetcher(
-        utils.get_fetcher(),
+        utils.get_fetcher(context),
         map(lambda s: s.code, repository.skus_needing_price_scrape(older_than)),
     )
 
     for index, info in enumerate(price_fetcher, start=1):
         # Some responses have null as the current price.
         if info.price is None:
-            click.echo(f"[{index}] {info.code} no price")
+            typer.echo(f"[{index}] {info.code} no price")
             continue
 
-        click.echo(f"[{index}] {info.code} ${info.price:.2f}")
+        typer.echo(f"[{index}] {info.code} ${info.price:.2f}")
         repository.add_product_price_sample(
             info.code, info.price, info.in_promo, info.raw_payload, discard_equal
         )

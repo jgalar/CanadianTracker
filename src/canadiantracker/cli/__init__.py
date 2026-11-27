@@ -1,49 +1,58 @@
 """The `ct` command."""
 
 import logging
+import pathlib
+from typing import Annotated, Literal
 
-import click
+import typer
+import typer.core
 
 from canadiantracker import fetch
 from canadiantracker.cli import api, price_history, prune_samples, scrape, serve, utils
 
+_DEFAULT_CHROMIUM_PROFILE = pathlib.Path("chromium-profile")
 
-class _Group(click.Group):
-    def invoke(self, ctx: click.Context) -> object:
+
+class _Group(typer.core.TyperGroup):
+    def invoke(self, ctx: typer.Context) -> object:
         try:
             return super().invoke(ctx)
         except fetch.FetchError as e:
-            raise click.ClickException(str(e)) from e
+            utils.fail(str(e))
 
 
-@click.group(cls=_Group)
-@click.option("-d", "--debug", is_flag=True, help="Set logging level to DEBUG")
-@click.option("--log-file", metavar="PATH", help="Log file path")
-@click.option(
-    "--fetch-backend",
-    type=click.Choice(["curl", "chromium"]),
-    default="curl",
-    show_default=True,
-    envvar="CT_FETCH_BACKEND",
-    show_envvar=True,
-    help="How to send requests to the retailer",
+cli = typer.Typer(
+    cls=_Group,
+    no_args_is_help=True,
+    add_completion=False,
+    rich_markup_mode=None,
+    pretty_exceptions_enable=False,
 )
-@click.option(
-    "--chromium-profile",
-    type=click.Path(file_okay=False),
-    default="chromium-profile",
-    show_default=True,
-    envvar="CT_CHROMIUM_PROFILE",
-    show_envvar=True,
-    help="Chromium profile directory",
-)
-@click.pass_context
-def cli(
-    context: click.Context,
-    debug: bool,
-    log_file: str | None,
-    fetch_backend: str,
-    chromium_profile: str,
+
+
+@cli.callback()
+def main(
+    context: typer.Context,
+    debug: Annotated[
+        bool, typer.Option("-d", "--debug", help="Set logging level to DEBUG")
+    ] = False,
+    log_file: Annotated[
+        str | None, typer.Option(metavar="PATH", help="Log file path")
+    ] = None,
+    fetch_backend: Annotated[
+        Literal["curl", "chromium"],
+        typer.Option(
+            envvar="CT_FETCH_BACKEND", help="How to send requests to the retailer"
+        ),
+    ] = "curl",
+    chromium_profile: Annotated[
+        pathlib.Path,
+        typer.Option(
+            file_okay=False,
+            envvar="CT_CHROMIUM_PROFILE",
+            help="Chromium profile directory",
+        ),
+    ] = _DEFAULT_CHROMIUM_PROFILE,
 ):
     """
     CanadianTracker tracks the inventory and prices of your favorite canadian
@@ -56,12 +65,16 @@ def cli(
     )
     context.obj = utils.FetchOptions(
         backend=fetch_backend,
-        chromium_profile=chromium_profile,
+        chromium_profile=str(chromium_profile),
     )
 
 
-cli.add_command(api.cli)
-cli.add_command(scrape.cli)
-cli.add_command(price_history.price_history)
-cli.add_command(prune_samples.prune_samples)
-cli.add_command(serve.serve)
+cli.add_typer(api.cli, name="api", short_help="explore the retailer's API")
+cli.add_typer(scrape.cli, name="scrape", short_help="fetch data from the retailer")
+cli.command(name="price-history", short_help="print price history for a SKU")(
+    price_history.price_history
+)
+cli.command(name="prune-samples", short_help="prune redundant samples")(
+    prune_samples.prune_samples
+)
+cli.command(name="serve", short_help="serve the web UI and REST API")(serve.serve)

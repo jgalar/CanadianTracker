@@ -1,28 +1,21 @@
 import decimal
 import sys
+from typing import Annotated, Literal
 
-import click
+import typer
 
 from canadiantracker import storage
 from canadiantracker.cli import utils
 
 
-@click.command(name="price-history", short_help="print price history for a SKU")
-@click.option(
-    "--db-path",
-    required=True,
-    type=str,
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-@click.option(
-    "--format",
-    type=click.Choice(["plot", "json"], case_sensitive=False),
-    default="json",
-    help="Query output format (default: json)",
-)
-@click.argument("sku_code", nargs=1)
-def price_history(db_path: str, format: str, sku_code: str):
+def price_history(
+    db_path: utils.DbPathOption,
+    sku_code: Annotated[str, typer.Argument(metavar="SKU_CODE")],
+    format: Annotated[
+        Literal["plot", "json"],
+        typer.Option(case_sensitive=False, help="Query output format"),
+    ] = "json",
+):
     """
     Print the price history of a SKU.
     """
@@ -30,10 +23,10 @@ def price_history(db_path: str, format: str, sku_code: str):
 
     sku = repository.get_sku_by_formatted_code(sku_code)
     if sku is None:
-        click.echo(
-            click.style("Error: ", fg="red", bold=True)
+        typer.echo(
+            typer.style("Error: ", fg="red", bold=True)
             + "No SKU with code "
-            + click.style(sku_code, fg="white", bold=True)
+            + typer.style(sku_code, fg="white", bold=True)
         )
         sys.exit(1)
 

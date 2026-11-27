@@ -516,9 +516,12 @@ class ProductRepository:
                 f"expected {self.ALEMBIC_REVISION}, got {rev}"
             )
 
+    def commit(self):
+        self._session.commit()
+
     def __del__(self):
         if hasattr(self, "_session"):
-            self._session.commit()
+            self.commit()
 
     def products(self, codes: list[str] | None = None) -> orm.Query[_StorageProduct]:
         q = self._session.query(_StorageProduct)

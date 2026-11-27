@@ -4,7 +4,7 @@ import pathlib
 from collections.abc import Callable, Iterator
 
 import pytest
-from click.testing import CliRunner
+from typer.testing import CliRunner
 
 from canadiantracker import fetch, storage, triangle
 from canadiantracker.cli import cli
@@ -46,7 +46,7 @@ def test_failed_products_summary(
     db_path = str(tmp_path / "inventory.db")
     result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
 
-    assert result.exit_code == (1 if interrupt else 0)
+    assert result.exit_code == (130 if interrupt else 0)
     summary = result.output.split("Failed to add 1 product(s):")[1]
     assert summary.count("code=`123X`") == 1
     assert "1234567P" not in summary
