@@ -9,7 +9,6 @@ Create Date: 2022-06-20 09:59:54.418820
 import re
 
 import sqlalchemy as sa
-
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -43,13 +42,11 @@ def sku_code_from_formatted_sku_code(c: str) -> str:
 def upgrade() -> None:
     db = op.get_bind()
 
+    # Reflect using the migration's connection: a separate connection would not
+    # see the changes made so far by the enclosing transaction.
     metadata = sa.MetaData()
-    products_static_table = sa.Table(
-        "products_static", metadata, autoload_with=op.get_bind().engine
-    )
-    products_dynamic_table = sa.Table(
-        "products_dynamic", metadata, autoload_with=op.get_bind().engine
-    )
+    products_static_table = sa.Table("products_static", metadata, autoload_with=db)
+    products_dynamic_table = sa.Table("products_dynamic", metadata, autoload_with=db)
 
     # Store all SKU values to insert here, do one batch insert at the end.
     sku_values = []

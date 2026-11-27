@@ -1,18 +1,24 @@
 import os
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
-
 from alembic import context
+from sqlalchemy import engine_from_config, pool
+from sqlalchemy.engine import Connection
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
 config = context.config
 
+# Connection provided by the application when it upgrades the database itself.
+# None when running the `alembic` command.
+app_connection = config.attributes.get("connection")
+
 # Require user to specify path to its inventory database.
-config.set_main_option(
-    "sqlalchemy.url", "sqlite:///" + os.path.abspath(os.environ["CTRACKER_DB_PATH"])
-)
+if app_connection is None:
+    config.set_main_option(
+        "sqlalchemy.url",
+        "sqlite:///" + os.path.abspath(os.environ["CTRACKER_DB_PATH"]),
+    )
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
@@ -81,7 +87,17 @@ def run_migrations_online() -> None:
             context.run_migrations()
 
 
-if context.is_offline_mode():
+def run_migrations_on_connection(connection: Connection) -> None:
+    """Run migrations on a connection whose transaction the caller manages."""
+    context.configure(connection=connection, target_metadata=target_metadata)
+
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+if app_connection is not None:
+    run_migrations_on_connection(app_connection)
+elif context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()

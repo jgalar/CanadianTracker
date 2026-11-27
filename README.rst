@@ -24,11 +24,9 @@ can easily run the project from the development tree:
   $ poetry install
 
 
-You then need to initialize the database, using `alembic`:
-
-.. code-block:: console
-
-   $ CTRACKER_DB_PATH=inventory.sqlite poetry run alembic upgrade head
+``ctscraper`` creates the database if it does not exist, and upgrades it if its
+schema is out of date. An upgrade that fails leaves the database unchanged.
+``ctquery`` and the web server require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
 of products:
