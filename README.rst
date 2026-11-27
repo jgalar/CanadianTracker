@@ -40,8 +40,13 @@ of products:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape products --db-path inventory.sqlite
+  $ poetry run ct scrape products --db-path inventory.sqlite --category-levels 1
   $ poetry run ct scrape skus --db-path inventory.sqlite
+
+``--category-levels`` takes a comma-separated list of the levels of the category
+tree to list products from, 1 being the top level, or ``all`` for all levels.
+Different levels can yield different products, but each one adds to the duration
+of the scrape.
 
 Once this is done, you can scrape the prices of the products in the inventory:
 

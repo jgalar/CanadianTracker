@@ -5,7 +5,6 @@ import decimal
 import logging
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from datetime import datetime
 from typing import Callable, Coroutine, Generator, Optional, Tuple
 
 from curl_cffi.requests import AsyncSession, Response
@@ -208,13 +207,15 @@ class ProductInventory(Iterable):
 
     def __init__(
         self,
-        category_levels_to_scrape: list[int] | None = None,
+        category_levels_to_scrape: list[int] | None,
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
         on_category_start: Callable[[str], None] | None = None,
     ):
-        """`on_category_start` is called with the full name of each category,
-        before its products are yielded."""
+        """If `category_levels_to_scrape` is None, scrape all levels.
+
+        `on_category_start` is called with the full name of each category, before
+        its products are yielded."""
         self._on_category_start = on_category_start
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
@@ -230,25 +231,13 @@ class ProductInventory(Iterable):
         # However, we have seen illogical results, where scraping, say, all level 2
         # categories under automotive, we found more products than by just scraping
         # automotive.  There is therefore some value in scraping all categories, at
-        # all levels.  But it would be very expensive to do this every day.  There
-        # are 5 levels of categories at the time of writing, so scraping all levels
-        # would mean scraping 5 times the number of products.  To find a good
-        # balance, the default is to scrape one category level, based on the number
-        # of the day.  Note that this is only to discover new products, so at worst
-        # it will take a few more days to discover a new product that only appears
-        # in a specific category level, for some reason.
+        # all levels.  But this is very expensive (there are 5 levels of categories
+        # at the time of writing), so the caller chooses which levels to scrape.
         self._categories = self._fetch_categories()
-        max_level = 0
         for cat, level in self._categories.iter_preorder():
             logger.debug(f"[{level}] {cat.id} - {cat.full_name}")
-            max_level = max(level, max_level)
 
-        if category_levels_to_scrape is None:
-            # No category level specified.  Choose one based on the current day.
-            self._category_levels_to_scrape = [datetime.now().day % max_level + 1]
-        else:
-            self._category_levels_to_scrape = category_levels_to_scrape
-
+        self._category_levels_to_scrape = category_levels_to_scrape
         logger.debug(f"Category levels to scrape: {self._category_levels_to_scrape}")
 
     def _fetch_categories(self) -> _ProductCategories:
@@ -297,7 +286,10 @@ class ProductInventory(Iterable):
         num_categories_scraped = 0
 
         for cat, level in self._categories.iter_preorder():
-            if level not in self._category_levels_to_scrape:
+            if (
+                self._category_levels_to_scrape is not None
+                and level not in self._category_levels_to_scrape
+            ):
                 continue
 
             num_categories_scraped += 1

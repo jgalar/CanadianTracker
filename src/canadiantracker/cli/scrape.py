@@ -45,14 +45,19 @@ def cli():
 
 
 def validate_category_levels(
-    ctx: click.Context, param: click.Parameter, value: str | None
-) -> str | None:
-    """Validate that the category levels argument is a comma-separated list of
-    integers."""
-    if value is not None and not re.match(r"\d+(,\d+)*", value):
-        raise click.BadParameter("format must be a comma-separated list of integers")
+    ctx: click.Context, param: click.Parameter, value: str
+) -> list[int] | None:
+    """Parse the category levels argument, a comma-separated list of integers or
+    "all".  Return None for "all"."""
+    if value == "all":
+        return None
 
-    return value
+    if not re.fullmatch(r"\d+(,\d+)*", value):
+        raise click.BadParameter(
+            'format must be "all" or a comma-separated list of integers'
+        )
+
+    return [int(x) for x in value.split(",")]
 
 
 @cli.command(name="products", short_help="fetch static product properties")
@@ -65,12 +70,12 @@ def validate_category_levels(
 )
 @click.option(
     "--category-levels",
-    "opt_category_levels",
+    "category_levels",
+    required=True,
     type=str,
     callback=validate_category_levels,
-    default=None,
     metavar="LEVELS",
-    help="Comma-separated list of category levels to scrape",
+    help='Comma-separated list of category levels to scrape, or "all"',
 )
 @click.option(
     "--dev-max-categories",
@@ -88,17 +93,13 @@ def validate_category_levels(
 )
 def scrape_products(
     db_path: str,
-    opt_category_levels: str | None,
+    category_levels: list[int] | None,
     dev_max_categories: int,
     dev_max_pages_per_category: int,
 ):
     """
     Fetch static product properties.
     """
-
-    category_levels: list[int] | None = None
-    if opt_category_levels is not None:
-        category_levels = [int(x) for x in opt_category_levels.split(",")]
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     inventory = triangle.ProductInventory(
