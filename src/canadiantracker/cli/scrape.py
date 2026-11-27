@@ -6,7 +6,7 @@ import sqlalchemy.exc
 import typer
 
 from canadiantracker import storage, triangle
-from canadiantracker.cli import scrape_summary, utils
+from canadiantracker.cli import scrape_progress, scrape_summary, utils
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,9 @@ def scrape_products(
     The category tree is recorded, as well as the categories in whose listings
     each product is found.
 
+    On a terminal, progress bars are shown.  Use "ct -d" to also see the
+    categories, pages and products listed.
+
     A summary is shown at the end, even if the scrape is interrupted.
     """
     levels = _parse_category_levels(category_levels)
@@ -133,15 +136,16 @@ def scrape_products(
     )
     incomplete_pages: list[str] = []
     summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
+    progress = scrape_progress.ProductsProgress()
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(context),
             category_levels_to_scrape=levels,
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
-            on_categories=_print_categories,
-            on_page_count=_print_page_count,
-            on_page=_print_page_progress,
+            on_categories=progress.on_categories,
+            on_page_count=progress.on_page_count,
+            on_page=progress.on_page,
             category_selectors=categories or None,
             stats=summary.listing,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
@@ -165,12 +169,13 @@ def scrape_products(
     # Print the summary even if interrupted.
     outcome = "failed"
     try:
-        for index, product in enumerate(inventory, start=1):
-            summary.num_entries = index
-            typer.echo(f"  [{index}] {product.code} {product.name}")
-            with utils.delayed_interrupt():
-                _add_product(repository, product, failures, summary)
-                repository.flush()
+        with progress:
+            for index, product in enumerate(inventory, start=1):
+                summary.num_entries = index
+                progress.on_product(index, product)
+                with utils.delayed_interrupt():
+                    _add_product(repository, product, failures, summary)
+                    repository.flush()
         outcome = "completed"
     except KeyboardInterrupt:
         outcome = "interrupted"
@@ -198,27 +203,6 @@ def _print_summary(
     typer.echo()
     for line in summary.format(outcome, counts):
         typer.echo(line)
-
-
-def _print_categories(categories: list[tuple[str, int]]):
-    typer.echo(f"Listing {len(categories)} categories:")
-    for name, level in categories:
-        typer.echo(f"  {name} (level {level})")
-
-
-def _print_page_count(name: str, num_pages: int, index: int, num_categories: int):
-    typer.echo(f"Counting pages [{index}/{num_categories}] {name}: {num_pages} page(s)")
-
-
-def _print_page_progress(progress: triangle.PageProgress):
-    percentage = 100 * progress.total_page // progress.num_total_pages
-    typer.echo(
-        f"[page {progress.total_page}/{progress.num_total_pages}, {percentage}%] "
-        f"Category {progress.category_name} "
-        f"(level {progress.category_level}, "
-        f"category {progress.category_index}/{progress.num_categories}, "
-        f"page {progress.page}/{progress.num_pages})"
-    )
 
 
 def _add_product(
