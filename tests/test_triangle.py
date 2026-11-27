@@ -62,7 +62,15 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             {
                 "id": "A",
                 "name": "A",
-                "subcategories": [{"id": "B", "name": "B", "subcategories": []}],
+                "subcategories": [
+                    {
+                        "id": "B",
+                        "name": "B",
+                        "subcategories": [
+                            {"id": "D", "name": "D", "subcategories": []}
+                        ],
+                    }
+                ],
             },
             {"id": "C", "name": "C", "subcategories": []},
         ]
@@ -88,9 +96,12 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.parametrize(
     "levels, category_ids, expected",
     [
-        (None, None, ["A", "B", "C"]),
+        (None, None, ["A", "B", "D", "C"]),
         ([2], None, ["B"]),
         (None, ["C", "B", "C"], ["B", "C"]),
+        (None, ["A"], ["A"]),
+        (None, ["A+"], ["A", "B", "D"]),
+        (None, ["C+", "D", "B+"], ["B", "D", "C"]),
     ],
 )
 def test_category_selection(
@@ -111,5 +122,5 @@ def test_unknown_category(monkeypatch: pytest.MonkeyPatch):
     _fake_api(monkeypatch)
     with pytest.raises(triangle.UnknownCategoryError, match="Unknown category: X, Y"):
         triangle.ProductInventory(
-            fetch.CurlFetcher(), None, category_ids=["X", "A", "Y"]
+            fetch.CurlFetcher(), None, category_ids=["X", "A", "Y+"]
         )

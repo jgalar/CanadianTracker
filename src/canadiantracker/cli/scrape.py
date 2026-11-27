@@ -106,6 +106,9 @@ def scrape_products(
     categories CATEGORY_IDS (e.g. DC0001337, see "ct api categories"), or the
     categories of the levels selected with --category-levels.
 
+    A category ID selects that category only.  Follow it with "+" (e.g.
+    DC0000001+) to also select all its subcategories, at any depth.
+
     For products having a single SKU, also record that SKU and its price.
     """
     if category_ids and category_levels is not None:
