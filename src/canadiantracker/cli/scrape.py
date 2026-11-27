@@ -46,12 +46,12 @@ def cli():
 
 
 def validate_category_levels(
-    ctx: click.Context, param: click.Parameter, value: str
-) -> list[int] | None:
+    ctx: click.Context, param: click.Parameter, value: str | None
+) -> str | list[int] | None:
     """Parse the category levels argument, a comma-separated list of integers or
-    "all".  Return None for "all"."""
-    if value == "all":
-        return None
+    "all".  Return the value unchanged if it is "all" or not given."""
+    if value is None or value == "all":
+        return value
 
     if not re.fullmatch(r"\d+(,\d+)*", value):
         raise click.BadParameter(
@@ -72,12 +72,12 @@ def validate_category_levels(
 @click.option(
     "--category-levels",
     "category_levels",
-    required=True,
     type=str,
     callback=validate_category_levels,
     metavar="LEVELS",
-    help='Comma-separated list of category levels to scrape, or "all"',
+    help='Comma-separated list of category levels to scrape, or "all" (the default)',
 )
+@click.argument("category_ids", nargs=-1)
 @click.option(
     "--dev-max-categories",
     type=int,
@@ -94,26 +94,42 @@ def validate_category_levels(
 )
 def scrape_products(
     db_path: str,
-    category_levels: list[int] | None,
+    category_levels: str | list[int] | None,
+    category_ids: tuple[str, ...],
     dev_max_categories: int,
     dev_max_pages_per_category: int,
 ):
     """
     Fetch static product properties.
 
+    Products are listed from all categories, unless restricted to either the
+    categories CATEGORY_IDS (e.g. DC0001337, see "ct api categories"), or the
+    categories of the levels selected with --category-levels.
+
     For products having a single SKU, also record that SKU and its price.
     """
+    if category_ids and category_levels is not None:
+        raise click.UsageError(
+            "category IDs and --category-levels can't be used together"
+        )
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
-    inventory = triangle.ProductInventory(
-        utils.get_fetcher(),
-        category_levels_to_scrape=category_levels,
-        dev_max_categories=dev_max_categories,
-        dev_max_pages_per_category=dev_max_pages_per_category,
-        on_category_start=lambda name: click.echo(
-            f"Fetching products from category {name}"
-        ),
-    )
+    try:
+        inventory = triangle.ProductInventory(
+            utils.get_fetcher(),
+            # None means all levels.
+            category_levels_to_scrape=(
+                category_levels if isinstance(category_levels, list) else None
+            ),
+            dev_max_categories=dev_max_categories,
+            dev_max_pages_per_category=dev_max_pages_per_category,
+            on_category_start=lambda name: click.echo(
+                f"Fetching products from category {name}"
+            ),
+            category_ids=category_ids or None,
+        )
+    except triangle.UnknownCategoryError as e:
+        raise click.ClickException(str(e)) from e
 
     for index, product in enumerate(inventory, start=1):
         click.echo(f"  [{index}] {product.code} {product.name}")
