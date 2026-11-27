@@ -55,7 +55,11 @@ class CurlFetcher(Fetcher):
                 )
                 return Response(response.status_code, response.text)
 
+        coroutine = send()
         try:
-            return asyncio.run(send())
+            return asyncio.run(coroutine)
         except RequestException as e:
             raise FetchError(str(e)) from e
+        finally:
+            # Avoid a warning if interrupted before the coroutine started.
+            coroutine.close()
