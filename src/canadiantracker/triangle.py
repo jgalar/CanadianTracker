@@ -98,11 +98,19 @@ def request_categories(fetcher: Fetcher) -> Response:
 
 
 def request_category_products(
-    fetcher: Fetcher, category_id: str, category_level: int, page_number: int = 1
+    fetcher: Fetcher, category_id: str, page_number: int = 1
 ) -> Response:
-    """Request one page of the products of a category."""
+    """Request one page of the products of a category.
+
+    The query names the level of the category in the category tree
+    ("ast-id-level-N").  However, it was observed (2026-11-27, on categories of
+    levels 1 and 3) that the level passed makes no difference on the products
+    returned: asking for level 1, 3, 5 or even 9 gave the same result count,
+    page count and first page of products.  Some other parts of the response
+    do differ.  The parameter can't be omitted (status 400), so always pass
+    level 1."""
     return fetcher.get(
-        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-{category_level}&q1={category_id}&experience=category;count=48;page={page_number}",
+        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-1&q1={category_id}&experience=category;count=48;page={page_number}",
         headers=_base_headers,
     )
 
@@ -310,7 +318,7 @@ class ProductInventory(Iterable):
                 )
                 try:
                     response = request_category_products(
-                        self._fetcher, cat.id, level, page_number=page
+                        self._fetcher, cat.id, page_number=page
                     )
                 except FetcherUnavailableError:
                     raise

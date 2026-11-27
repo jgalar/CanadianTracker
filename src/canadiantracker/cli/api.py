@@ -41,16 +41,12 @@ def categories():
 @cli.command(name="category-products", short_help="dump the products of a category")
 @click.option("--page", type=int, default=1, show_default=True, help="Page number")
 @click.argument("category_id")
-@click.argument("level", type=int)
-def category_products(page: int, category_id: str, level: int):
+def category_products(page: int, category_id: str):
     """
-    Dump one page of the products of the category CATEGORY_ID, found at level
-    LEVEL of the category tree (1 being the top level).
+    Dump one page of the products of the category CATEGORY_ID (e.g. DC0001337).
     """
     dump_response(
-        triangle.request_category_products(
-            utils.get_fetcher(), category_id, level, page
-        )
+        triangle.request_category_products(utils.get_fetcher(), category_id, page)
     )
 
 
