@@ -8,7 +8,14 @@ retailer using the internal API that powers
 
 Due to the design of the Canadian Tire API and its relatively poor
 performance, it does so in multiple steps implemented as the following commands:
-``scrape-products``, ``scrape-skus``, and ``scrape-prices``.
+``ct scrape products``, ``ct scrape skus``, and ``ct scrape prices``.
+
+All functionality is available through the ``ct`` command:
+
+- ``ct scrape``: fetch products, SKUs and prices
+- ``ct price-history``: print the price history of a SKU
+- ``ct prune-samples``: prune redundant price samples
+- ``ct serve``: serve the web interface and REST API
 
 Use ``--help`` on any of the commands for more information on their role and options.
 
@@ -24,23 +31,23 @@ can easily run the project from the development tree:
   $ poetry install
 
 
-``ctscraper`` creates the database if it does not exist, and upgrades it if its
-schema is out of date. An upgrade that fails leaves the database unchanged.
-``ctquery`` and the web server require an up-to-date database.
+``ct scrape`` and ``ct prune-samples`` create the database if it does not exist,
+and upgrade it if its schema is out of date. An upgrade that fails leaves the database unchanged.
+``ct price-history`` and the web server require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
 of products:
 
 .. code-block:: console:
 
-  $ poetry run ctscraper scrape-products --db-path inventory.sqlite
-  $ poetry run ctscraper scrape-skus --db-path inventory.sqlite
+  $ poetry run ct scrape products --db-path inventory.sqlite
+  $ poetry run ct scrape skus --db-path inventory.sqlite
 
 Once this is done, you can scrape the prices of the products in the inventory:
 
 .. code-block:: console:
 
-  $ poetry run ctscraper scrape-prices --db-path inventory.sqlite
+  $ poetry run ct scrape prices --db-path inventory.sqlite
 
 Web Interface
 -------------
@@ -85,7 +92,15 @@ For development with hot reload:
 Serving the Web Interface
 -------------------------
 
-To serve the web interface, use uvicorn:
+To serve the web interface locally, on port 5000 by default:
+
+.. code-block:: console
+
+  $ poetry run ct serve --db-path inventory.sqlite
+
+Set ``CTSERVER_USE_SVELTE=1`` to serve the Svelte frontend.
+
+uvicorn can also be used directly:
 
 .. code-block:: console
 

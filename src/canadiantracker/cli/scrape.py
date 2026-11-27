@@ -1,13 +1,11 @@
 import logging
 import re
-import signal
-import sys
 import textwrap
-from types import FrameType
 
 import click
 
-from canadiantracker import cli_utils, storage, triangle
+from canadiantracker import triangle
+from canadiantracker.cli import utils
 
 logger = logging.getLogger(__name__)
 
@@ -28,25 +26,23 @@ def print_welcome():
     )
 
 
-@click.group()
-@click.option("-d", "--debug", is_flag=True, help="Set logging level to DEBUG")
-def cli(debug: bool):
+@click.group(name="scrape", short_help="fetch data from the retailer")
+def cli():
     """
-    CanadianTracker tracks the inventory and prices of your favorite canadian
-    retailer using the internal API that powers canadiantire.ca.
+    Fetch the inventory and prices from the retailer.
 
     \b
     Due to the design of the Canadian Tire API and its relatively poor
-    performance, it does so in two steps implemented as two commands:
-      - scrape-inventory:
-        fetch static product properties (e.g. codes, description, etc.)
-      - scrape-prices:
-        fetch the current price of listed products
+    performance, this is done in multiple steps, to be run in this order:
+      - products: fetch the list of products and their static properties
+      - skus: fetch the SKUs of the known products
+      - prices: fetch the current price of the known SKUs
+
+    The database is created or upgraded as needed.
 
     Use --help on any of the commands for more information on their role and options.
     """
     print_welcome()
-    logging.basicConfig(level=logging.DEBUG if debug else logging.INFO)
 
 
 def validate_category_levels(
@@ -60,7 +56,7 @@ def validate_category_levels(
     return value
 
 
-@cli.command(name="scrape-products", short_help="fetch static product properties")
+@cli.command(name="products", short_help="fetch static product properties")
 @click.option(
     "--db-path",
     required=True,
@@ -105,7 +101,7 @@ def scrape_products(
     if opt_category_levels is not None:
         category_levels = [int(x) for x in opt_category_levels.split(",")]
 
-    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
     inventory = triangle.ProductInventory(
         category_levels_to_scrape=category_levels,
         dev_max_categories=dev_max_categories,
@@ -138,7 +134,7 @@ def scrape_products(
                 continue
 
 
-@cli.command(name="scrape-skus", short_help="fetch static product properties")
+@cli.command(name="skus", short_help="fetch product SKUs")
 @click.option(
     "--db-path",
     required=True,
@@ -154,7 +150,10 @@ def scrape_products(
     help="Comma-separated list of product codes to scrape SKUs for",
 )
 def scrape_skus(db_path: str, products: str | None):
-    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    """
+    Fetch product SKUs.
+    """
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
     products_list: list[str] | None = None
     if products is not None:
@@ -187,7 +186,7 @@ def scrape_skus(db_path: str, products: str | None):
                 logger.debug(f"Unknown error while getting product {product}")
 
 
-@cli.command(name="scrape-prices", short_help="fetch current product prices")
+@cli.command(name="prices", short_help="fetch current product prices")
 @click.option(
     "--db-path",
     required=True,
@@ -214,7 +213,7 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
     """
     Fetch current product prices.
     """
-    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
 
     progress_bar_settings = {
         "label": "Scraping prices",
@@ -242,80 +241,3 @@ def scrape_prices(db_path: str, older_than: int, discard_equal: bool):
             repository.add_product_price_sample(
                 info.code, info.price, info.in_promo, info.raw_payload, discard_equal
             )
-
-
-@cli.command(name="prune-samples", short_help="prune redundant samples")
-@click.option(
-    "--db-path",
-    required=True,
-    type=click.Path(),
-    metavar="PATH",
-    help="Path to sqlite db instance",
-)
-def prune_samples(db_path: str):
-    repository = cli_utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
-    n_deleted = 0
-    should_quit = False
-
-    # Handle ctrl-C gracefully to avoid aborting (and rolling back) the changes
-    # we have so far.
-    def handle_sigint(signo: int, frame: FrameType | None):
-        nonlocal should_quit
-        should_quit = True
-
-    signal.signal(signal.SIGINT, handle_sigint)
-
-    def show_item(item: storage._StorageProductSample | None) -> str:
-        return f"Deleted: {n_deleted}"
-
-    with click.progressbar(
-        repository.samples,
-        repository.samples.count(),
-        show_eta=False,
-        show_pos=True,
-        show_percent=True,
-        item_show_func=show_item,
-        update_min_steps=10000,
-    ) as samples:
-        # We need to flush periodically to avoid Python (SQLAlchemy) memory
-        # usage to grow too much.  Flush at that many deletions.
-        flush_batch_size = 10000
-
-        # The goal is to keep each sample that is the start of a price interval
-        # as well as the very last sample.
-        #
-        # Keep the last sample seen for each SKU index in `lastSamples`.  The
-        # bool indicates if this sample is the start of a price interval.  So
-        # basically, True if we should not delete that sample.  Samples are only
-        # deleted when they are pushed out by a more recent sample, thus we
-        # don't delete the very last sample for each SKU index.
-        last_samples: dict[int, tuple[storage._StorageProductSample, bool]] = dict()
-
-        for sample in samples:
-            last_sample_tuple = last_samples.get(sample.sku_index)
-            if last_sample_tuple is None:
-                last_samples[sample.sku_index] = (sample, True)
-            else:
-                last_sample, last_is_interval_start = last_sample_tuple
-
-                assert sample.sample_time > last_sample.sample_time
-
-                if not last_is_interval_start:
-                    repository.delete_sample(last_sample)
-                    n_deleted += 1
-
-                    if n_deleted % flush_batch_size == 0:
-                        repository.flush()
-
-                is_interval_start = last_sample.price != sample.price
-                last_samples[sample.sku_index] = (sample, is_interval_start)
-
-            if should_quit:
-                repository.flush()
-                raise KeyboardInterrupt
-
-        repository.vacuum()
-
-
-if __name__ == "__main__":
-    sys.exit(cli())  # pragma: no cover
