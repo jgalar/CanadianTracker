@@ -123,9 +123,8 @@ def test_category_selection(
         fetch.CurlFetcher(), levels, category_selectors=selectors
     )
     assert list(inventory) == []
-    # The pages of all categories are counted, then the categories, whose
-    # listings have a single page, are listed.
-    assert listed == expected * 2
+    # Categories without products give a single page, requested once.
+    assert listed == expected
 
 
 @pytest.mark.parametrize(
@@ -182,8 +181,8 @@ def test_page_callback(monkeypatch: pytest.MonkeyPatch):
     "counted, listed, max_pages, expected",
     [
         # The category gained or lost pages after they were counted.
-        (1, 3, 0, [(1, 3), (2, 3), (3, 3)]),
-        (3, 1, 0, [(1, 1)]),
+        (2, 3, 0, [(1, 2), (2, 3), (3, 3)]),
+        (3, 2, 0, [(1, 3), (2, 2)]),
         # An empty category.
         (0, 0, 0, [(1, 1)]),
         (5, 5, 2, [(1, 2), (2, 2)]),
@@ -197,16 +196,16 @@ def test_total_pages(
     expected: list[tuple[int, int]],
 ):
     _fake_api(monkeypatch)
-    totals = [counted]
 
     def products(
         f: fetch.Fetcher, category_id: str, page_number: int
     ) -> fetch.Response:
-        total = totals.pop() if totals else listed
+        total = counted if page_number == 1 else listed
         # Full pages, so that none is requested again.
+        size = 48 if total else 0
         body = {
             "pagination": {"total": total},
-            "products": [_search_result(type="PRODUCT")] * 48,
+            "products": [_search_result(type="PRODUCT")] * size,
         }
         return fetch.Response(200, json.dumps(body, default=float))
 
@@ -253,8 +252,6 @@ def test_incomplete_page(
 ):
     _fake_api(monkeypatch)
     sizes = [list(s) for s in page_sizes]
-    # The request counting the pages.
-    sizes[0].insert(0, 48)
     requests = []
 
     def products(
@@ -277,5 +274,5 @@ def test_incomplete_page(
         on_incomplete_page=lambda *args: reported.append(args),
     )
     assert len(list(inventory)) == expected_products
-    assert requests == [1] + expected_requests
+    assert requests == expected_requests
     assert reported == incomplete
