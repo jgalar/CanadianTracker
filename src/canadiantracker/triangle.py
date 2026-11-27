@@ -183,7 +183,8 @@ class Product:
             formatted_code = result.get("skuId") or ""
             extra_info = result.get("extraInfo") or []
 
-            if re.fullmatch(r"\d{3}-\d{4}-\d", formatted_code) and extra_info:
+            # The last character is a digit, or "B" for balloon bouquets.
+            if re.fullmatch(r"\d{3}-\d{4}-[\dB]", formatted_code) and extra_info:
                 sku = Sku(extra_info[0]["skuId"], formatted_code)
                 value = (result.get("currentPrice") or {}).get("value")
                 if value is not None:

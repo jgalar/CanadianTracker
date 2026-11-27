@@ -150,3 +150,13 @@ def test_page_callback(monkeypatch: pytest.MonkeyPatch):
         ("C", 1, 1, 2),
         ("C", 1, 2, 2),
     ]
+
+
+def test_balloon_bouquet_search_result():
+    result = _search_result(
+        code="1234567Q", skuId="765-4321-B", extraInfo=[{"skuId": "7654321B"}]
+    )
+    product = triangle.Product.from_search_result(result)
+    assert product.sku
+    assert product.sku.code == "7654321B"
+    assert product.price == decimal.Decimal("49.99")
