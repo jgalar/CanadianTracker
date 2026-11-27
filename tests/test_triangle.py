@@ -1,8 +1,9 @@
 import decimal
+import json
 
 import pytest
 
-from canadiantracker import triangle
+from canadiantracker import fetch, triangle
 
 
 def _search_result(**kwargs: object) -> dict:
@@ -51,3 +52,64 @@ def test_search_result_without_price():
     product = triangle.Product.from_search_result(result)
     assert product.sku
     assert product.price is None
+
+
+def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Replace the API with a small category tree, whose categories have no
+    products.  Return the list receiving the IDs of the listed categories."""
+    tree = {
+        "categories": [
+            {
+                "id": "A",
+                "name": "A",
+                "subcategories": [{"id": "B", "name": "B", "subcategories": []}],
+            },
+            {"id": "C", "name": "C", "subcategories": []},
+        ]
+    }
+    listed = []
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        listed.append(category_id)
+        body = {"pagination": {"total": 1}, "products": []}
+        return fetch.Response(200, json.dumps(body))
+
+    monkeypatch.setattr(
+        triangle,
+        "request_categories",
+        lambda f: fetch.Response(200, json.dumps(tree)),
+    )
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    return listed
+
+
+@pytest.mark.parametrize(
+    "levels, category_ids, expected",
+    [
+        (None, None, ["A", "B", "C"]),
+        ([2], None, ["B"]),
+        (None, ["C", "B", "C"], ["B", "C"]),
+    ],
+)
+def test_category_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    levels: list[int] | None,
+    category_ids: list[str] | None,
+    expected: list[str],
+):
+    listed = _fake_api(monkeypatch)
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(), levels, category_ids=category_ids
+    )
+    assert list(inventory) == []
+    assert listed == expected
+
+
+def test_unknown_category(monkeypatch: pytest.MonkeyPatch):
+    _fake_api(monkeypatch)
+    with pytest.raises(triangle.UnknownCategoryError, match="Unknown category: X, Y"):
+        triangle.ProductInventory(
+            fetch.CurlFetcher(), None, category_ids=["X", "A", "Y"]
+        )

@@ -42,13 +42,20 @@ of products:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape products --db-path inventory.sqlite --category-levels 1
+  $ poetry run ct scrape products --db-path inventory.sqlite
   $ poetry run ct scrape skus --db-path inventory.sqlite
 
-``--category-levels`` takes a comma-separated list of the levels of the category
-tree to list products from, 1 being the top level, or ``all`` for all levels.
-Different levels can yield different products, but each one adds to the duration
-of the scrape.
+By default, products are listed from all categories of the category tree, which
+takes a long time.  ``--category-levels`` restricts this to a comma-separated
+list of levels of the tree, 1 being the top level.  Different levels can yield
+different products.
+
+Alternatively, list the products of specific categories, whose IDs are shown by
+``ct api categories``:
+
+.. code-block:: console
+
+  $ poetry run ct scrape products --db-path inventory.sqlite DC0001337 DC0001812
 
 ``scrape products`` also records the SKU and current price of the products
 having a single SKU, which ``scrape skus`` then skips.

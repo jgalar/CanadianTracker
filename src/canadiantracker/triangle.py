@@ -303,6 +303,17 @@ class PriceInfo:
         return str(self.__dict__)
 
 
+class UnknownCategoryError(ValueError):
+    """Raised when asking for categories that are not in the category tree."""
+
+    def __init__(self, category_ids: list[str]):
+        super().__init__(category_ids)
+        self._category_ids = category_ids
+
+    def __str__(self) -> str:
+        return f"Unknown category: {', '.join(self._category_ids)}"
+
+
 class ProductInventory(Iterable):
     """Iterates over all products in the store's inventory via the Triangle API."""
 
@@ -313,8 +324,13 @@ class ProductInventory(Iterable):
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
         on_category_start: Callable[[str], None] | None = None,
+        category_ids: Sequence[str] | None = None,
     ):
-        """If `category_levels_to_scrape` is None, scrape all levels.
+        """If `category_ids` is given, scrape those categories only, and ignore
+        `category_levels_to_scrape`.  Otherwise, scrape the categories of the
+        given levels, or all of them if it is None.
+
+        Raise UnknownCategoryError if some of `category_ids` don't exist.
 
         `on_category_start` is called with the full name of each category, before
         its products are yielded."""
@@ -337,8 +353,20 @@ class ProductInventory(Iterable):
         # all levels.  But this is very expensive (there are 5 levels of categories
         # at the time of writing), so the caller chooses which levels to scrape.
         self._categories = self._fetch_categories()
+        known_ids = set()
         for cat, level in self._categories.iter_preorder():
             logger.debug(f"[{level}] {cat.id} - {cat.full_name}")
+            known_ids.add(cat.id)
+
+        # The search API returns unrelated products for an unknown category, so
+        # reject those here.
+        self._category_ids = None
+        if category_ids is not None:
+            unknown_ids = [i for i in category_ids if i not in known_ids]
+            if unknown_ids:
+                raise UnknownCategoryError(unknown_ids)
+
+            self._category_ids = set(category_ids)
 
         self._category_levels_to_scrape = category_levels_to_scrape
         logger.debug(f"Category levels to scrape: {self._category_levels_to_scrape}")
@@ -365,14 +393,20 @@ class ProductInventory(Iterable):
         categories = _handle_categories(response.json()["categories"])
         return _ProductCategories(categories)
 
+    def _is_selected(self, category: _ProductCategory, level: int) -> bool:
+        if self._category_ids is not None:
+            return category.id in self._category_ids
+
+        return (
+            self._category_levels_to_scrape is None
+            or level in self._category_levels_to_scrape
+        )
+
     def __iter__(self) -> Iterator[Product]:
         num_categories_scraped = 0
 
         for cat, level in self._categories.iter_preorder():
-            if (
-                self._category_levels_to_scrape is not None
-                and level not in self._category_levels_to_scrape
-            ):
+            if not self._is_selected(cat, level):
                 continue
 
             num_categories_scraped += 1
