@@ -76,6 +76,7 @@ def _fake_api(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ]
     }
     listed = []
+    monkeypatch.setattr(triangle.time, "sleep", lambda seconds: None)
 
     def products(
         f: fetch.Fetcher, category_id: str, page_number: int
@@ -160,3 +161,49 @@ def test_balloon_bouquet_search_result():
     assert product.sku
     assert product.sku.code == "7654321B"
     assert product.price == decimal.Decimal("49.99")
+
+
+@pytest.mark.parametrize(
+    "page_sizes, expected_requests, expected_products, incomplete",
+    [
+        # The last page can be short.
+        ([[48], [3]], [1, 2], 51, []),
+        # An empty page, complete when asked again.
+        ([[0, 48], [3]], [1, 1, 2], 51, []),
+        # A page that stays short: the most complete response is used.
+        ([[0, 10, 0, 0, 0], [3]], [1, 1, 1, 1, 1, 2], 13, [("C", 1, 2, 10)]),
+    ],
+)
+def test_incomplete_page(
+    monkeypatch: pytest.MonkeyPatch,
+    page_sizes: list[list[int]],
+    expected_requests: list[int],
+    expected_products: int,
+    incomplete: list[tuple],
+):
+    _fake_api(monkeypatch)
+    sizes = [list(s) for s in page_sizes]
+    requests = []
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        requests.append(page_number)
+        size = sizes[page_number - 1].pop(0)
+        body = {
+            "pagination": {"total": len(sizes)},
+            "products": [_search_result(type="PRODUCT")] * size,
+        }
+        return fetch.Response(200, json.dumps(body, default=float))
+
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    reported = []
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_ids=["C"],
+        on_incomplete_page=lambda *args: reported.append(args),
+    )
+    assert len(list(inventory)) == expected_products
+    assert requests == expected_requests
+    assert reported == incomplete

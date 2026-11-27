@@ -117,6 +117,7 @@ def scrape_products(
         )
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
+    incomplete_pages: list[str] = []
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(),
@@ -131,6 +132,12 @@ def scrape_products(
                 f"(level {level}, page {page}/{num_pages})"
             ),
             category_ids=category_ids or None,
+            on_incomplete_page=lambda name, page, num_pages, num_products: (
+                incomplete_pages.append(
+                    f"category {name}, page {page}/{num_pages}: "
+                    f"got {num_products} products"
+                )
+            ),
         )
     except triangle.UnknownCategoryError as e:
         raise click.ClickException(str(e)) from e
@@ -145,7 +152,10 @@ def scrape_products(
             click.echo(f"  [{index}] {product.code} {product.name}")
             _add_product(repository, product, failures)
     finally:
-        _print_failures(failures)
+        _print_summary(f"{len(incomplete_pages)} incomplete page(s)", incomplete_pages)
+        _print_summary(
+            f"Failed to add {len(failures)} product(s)", list(failures.values())
+        )
 
 
 def _add_product(
@@ -186,13 +196,14 @@ def _add_product(
         )
 
 
-def _print_failures(failures: dict[str, str]):
-    if not failures:
+def _print_summary(title: str, problems: list[str]):
+    """Print the list of the problems of a kind, if there are any."""
+    if not problems:
         return
 
-    click.echo(f"\nFailed to add {len(failures)} product(s):")
-    for message in failures.values():
-        click.echo(f"  {message}")
+    click.echo(f"\n{title}:")
+    for problem in problems:
+        click.echo(f"  {problem}")
 
 
 @cli.command(name="skus", short_help="fetch product SKUs")
