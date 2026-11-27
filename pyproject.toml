@@ -19,6 +19,7 @@ traceback-with-variables = "^2.2.1"
 latest-user-agents = "^0.0.5"
 curl-cffi = "^0.13.0"
 alembic = "^1.17.2"
+websockets = "^15.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0.1"

@@ -55,6 +55,34 @@ Once this is done, you can scrape the prices of the products in the inventory:
 
   $ poetry run ct scrape prices --db-path inventory.sqlite
 
+Fetch Backends
+--------------
+
+Requests to the retailer are sent using one of two backends, selected with the
+``--fetch-backend`` option or the ``CT_FETCH_BACKEND`` environment variable:
+
+- ``curl`` (default): curl, through ``curl_cffi``
+- ``chromium``: a Chromium browser, driven through the Chrome DevTools Protocol.
+  Requests are sent from a page of the retailer's site.
+
+The ``chromium`` backend connects to a browser that you start yourself, using
+the profile in the ``chromium-profile`` directory of the current working
+directory (see ``--chromium-profile``), with remote debugging enabled:
+
+.. code-block:: console
+
+  $ chromium --user-data-dir=chromium-profile --remote-debugging-port=0
+
+While it runs, other programs on the same machine can control this browser.
+
+Then select the backend:
+
+.. code-block:: console
+
+  $ poetry run ct --fetch-backend chromium api categories
+
+``ct`` opens a tab in the browser, and closes it when done.
+
 Web Interface
 -------------
 

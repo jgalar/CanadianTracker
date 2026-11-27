@@ -1,0 +1,50 @@
+"""Fetch backend using curl_cffi."""
+
+import asyncio
+from collections.abc import Mapping
+
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
+
+from canadiantracker.fetch.base import DEFAULT_TIMEOUT, Fetcher, FetchError, Response
+
+_IMPERSONATE = "chrome136"
+
+
+class CurlFetcher(Fetcher):
+    """Sends requests with curl, impersonating a browser."""
+
+    def get(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> Response:
+        return self._request("GET", url, headers=dict(headers), timeout=timeout)
+
+    def post(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        body: object,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> Response:
+        return self._request(
+            "POST", url, headers=dict(headers), json=body, timeout=timeout
+        )
+
+    def _request(self, method: str, url: str, **kwargs: object) -> Response:
+        # Use asyncio.run(), which properly handles SIGINT (Ctrl-C), unlike
+        # curl_cffi's synchronous API which blocks in C code and defers signal
+        # handling until the request completes.
+        async def send() -> Response:
+            async with AsyncSession() as session:
+                response = await session.request(
+                    method, url, impersonate=_IMPERSONATE, **kwargs
+                )
+                return Response(response.status_code, response.text)
+
+        try:
+            return asyncio.run(send())
+        except RequestException as e:
+            raise FetchError(str(e)) from e

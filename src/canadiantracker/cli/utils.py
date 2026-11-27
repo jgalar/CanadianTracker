@@ -1,6 +1,35 @@
 import sys
+from dataclasses import dataclass
 
-from canadiantracker import storage
+import click
+
+from canadiantracker import fetch, storage
+
+
+@dataclass
+class FetchOptions:
+    """The command line options related to fetching."""
+
+    backend: str
+    chromium_profile: str
+
+
+def get_fetcher() -> fetch.Fetcher:
+    """Create the fetcher selected on the command line.
+
+    It is closed when the current command finishes."""
+    context = click.get_current_context()
+    options = context.find_object(FetchOptions)
+    assert options is not None
+
+    fetcher: fetch.Fetcher
+    if options.backend == "chromium":
+        fetcher = fetch.ChromiumFetcher(options.chromium_profile)
+    else:
+        fetcher = fetch.CurlFetcher()
+
+    context.call_on_close(fetcher.close)
+    return fetcher
 
 
 def get_product_repository_from_sqlite_file_check_version(

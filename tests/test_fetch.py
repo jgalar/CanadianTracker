@@ -1,0 +1,174 @@
+import http.server
+import json
+import pathlib
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+from collections.abc import Iterator
+
+import pytest
+
+from canadiantracker import fetch
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """Reply with a description of the request."""
+
+    def do_GET(self):
+        self._reply()
+
+    def do_POST(self):
+        self._reply()
+
+    def _reply(self):
+        length = int(self.headers.get("content-length", 0))
+        data = json.dumps(
+            {
+                "method": self.command,
+                "path": self.path,
+                "header": self.headers.get("x-test"),
+                "body": self.rfile.read(length).decode(),
+                # Larger than the default WebSocket message size limit.
+                "padding": "é" * 2_000_000 if self.path == "/large" else "",
+            }
+        ).encode()
+        self.send_response(404 if self.path == "/missing" else 200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: object):
+        pass
+
+
+@pytest.fixture
+def server_url() -> Iterator[str]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def _find_chromium() -> str | None:
+    return shutil.which("chromium") or shutil.which("google-chrome-stable")
+
+
+@pytest.fixture
+def browser_profile(tmp_path: pathlib.Path) -> Iterator[pathlib.Path]:
+    """Run a headless Chromium with remote debugging, yield its profile."""
+    executable = _find_chromium()
+    if executable is None:
+        pytest.skip("Chromium is not installed")
+
+    process = subprocess.Popen(
+        [
+            executable,
+            f"--user-data-dir={tmp_path}",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--headless=new",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    port_file = tmp_path / "DevToolsActivePort"
+    deadline = time.monotonic() + 30
+    while not (port_file.exists() and len(port_file.read_text().split()) == 2):
+        assert time.monotonic() < deadline
+        assert process.poll() is None
+        time.sleep(0.1)
+
+    yield tmp_path
+
+    process.terminate()
+    process.wait(timeout=30)
+
+
+@pytest.fixture(params=["curl", "chromium"])
+def fetcher(request: pytest.FixtureRequest, server_url: str) -> Iterator[fetch.Fetcher]:
+    instance: fetch.Fetcher
+    if request.param == "curl":
+        instance = fetch.CurlFetcher()
+    else:
+        profile = request.getfixturevalue("browser_profile")
+        instance = fetch.ChromiumFetcher(str(profile), site_url=server_url + "/")
+
+    with instance:
+        yield instance
+
+
+def _count_tabs(profile: pathlib.Path) -> int:
+    port = (profile / "DevToolsActivePort").read_text().split()[0]
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as response:
+        return sum(target["type"] == "page" for target in json.load(response))
+
+
+def test_chromium_only_closes_its_tab(browser_profile: pathlib.Path, server_url: str):
+    tabs = _count_tabs(browser_profile)
+
+    # Use two fetchers in a row: the browser must survive the first one.
+    for _ in range(2):
+        with fetch.ChromiumFetcher(str(browser_profile), server_url + "/") as f:
+            assert f.get(server_url + "/foo", headers={}).ok
+            assert _count_tabs(browser_profile) == tabs + 1
+
+        # The tab closes asynchronously.
+        deadline = time.monotonic() + 10
+        while _count_tabs(browser_profile) != tabs:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+
+
+# Without a port file, and with one pointing where nothing listens.
+@pytest.mark.parametrize("port_file", [None, "1\n/devtools/browser/gone"])
+def test_chromium_unavailable(tmp_path: pathlib.Path, port_file: str | None):
+    if port_file is not None:
+        (tmp_path / "DevToolsActivePort").write_text(port_file)
+
+    with fetch.ChromiumFetcher(str(tmp_path)) as f:
+        with pytest.raises(
+            fetch.FetcherUnavailableError, match="--remote-debugging-port=0"
+        ):
+            f.get("http://127.0.0.1:1/", headers={})
+
+
+def test_get(fetcher: fetch.Fetcher, server_url: str):
+    response = fetcher.get(server_url + "/foo?a=1;b=2", headers={"x-test": "bar"})
+    assert response.status_code == 200
+    assert response.ok
+    assert response.json()["method"] == "GET"
+    assert response.json()["path"] == "/foo?a=1;b=2"
+    assert response.json()["header"] == "bar"
+
+
+def test_post(fetcher: fetch.Fetcher, server_url: str):
+    response = fetcher.post(server_url + "/foo", headers={}, body={"a": [1]})
+    assert response.json()["method"] == "POST"
+    assert json.loads(response.json()["body"]) == {"a": [1]}
+
+
+def test_error_status(fetcher: fetch.Fetcher, server_url: str):
+    response = fetcher.get(server_url + "/missing", headers={})
+    assert response.status_code == 404
+    assert not response.ok
+
+
+def test_large_response(fetcher: fetch.Fetcher, server_url: str):
+    response = fetcher.get(server_url + "/large", headers={})
+    assert len(response.json()["padding"]) == 2_000_000
+
+
+def test_connection_failure(fetcher: fetch.Fetcher, server_url: str):
+    # Nothing listens on port 1.
+    with pytest.raises(fetch.FetchError):
+        fetcher.get("http://127.0.0.1:1/", headers={})
+
+    # The fetcher is still usable.
+    assert fetcher.get(server_url + "/foo", headers={}).ok

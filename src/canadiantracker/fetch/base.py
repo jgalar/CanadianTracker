@@ -1,0 +1,75 @@
+"""Interface implemented by the fetch backends."""
+
+from __future__ import annotations
+
+import abc
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import TracebackType
+
+DEFAULT_TIMEOUT = 30.0
+
+
+class FetchError(Exception):
+    """Raised when no response could be obtained for a request."""
+
+
+class FetcherUnavailableError(FetchError):
+    """Raised when the fetcher can't send any request.  Retrying is pointless."""
+
+
+@dataclass
+class Response:
+    """The response to an HTTP request."""
+
+    status_code: int
+    text: str
+
+    @property
+    def ok(self) -> bool:
+        return self.status_code < 400
+
+    def json(self, **kwargs: object) -> dict:
+        """Decode the body as JSON.  `kwargs` are passed to json.loads."""
+        return json.loads(self.text, **kwargs)
+
+
+class Fetcher(abc.ABC):
+    """Sends HTTP requests.
+
+    Close the fetcher after use, or use it as a context manager."""
+
+    @abc.abstractmethod
+    def get(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> Response:
+        """Send a GET request.  Raise FetchError on failure."""
+
+    @abc.abstractmethod
+    def post(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        body: object,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> Response:
+        """Send a POST request, with `body` encoded as JSON.  Raise FetchError on
+        failure."""
+
+    def close(self) -> None:  # noqa: B027
+        """Release the resources used by the fetcher."""
+
+    def __enter__(self) -> Fetcher:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()

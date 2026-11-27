@@ -1,38 +1,14 @@
 from __future__ import annotations
 
-import asyncio
 import decimal
 import logging
 import time
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Callable, Coroutine, Generator, Optional, Tuple
+from typing import Callable, Generator, Optional, Tuple
 
-from curl_cffi.requests import AsyncSession, Response
+from canadiantracker.fetch import Fetcher, FetcherUnavailableError, Response
 
 logger = logging.getLogger(__name__)
-
-
-def _run_async(coro: Coroutine[object, object, Response]) -> Response:
-    """
-    Run an async coroutine synchronously.
-
-    Uses asyncio.run() which properly handles SIGINT (Ctrl-C), unlike
-    curl_cffi's synchronous API which blocks in C code and defers signal
-    handling until the request completes.
-    """
-    return asyncio.run(coro)
-
-
-async def _async_get(url: str, **kwargs: object) -> Response:
-    """Async GET request wrapper."""
-    async with AsyncSession() as session:
-        return await session.get(url, **kwargs)
-
-
-async def _async_post(url: str, **kwargs: object) -> Response:
-    """Async POST request wrapper."""
-    async with AsyncSession() as session:
-        return await session.post(url, **kwargs)
 
 
 class _ProductCategory:
@@ -113,45 +89,34 @@ _base_headers = {
 }
 
 
-def request_categories() -> Response:
+def request_categories(fetcher: Fetcher) -> Response:
     """Request the category tree."""
-    return _run_async(
-        _async_get(
-            "https://apim.canadiantire.ca/v1/category/api/v1/categories",
-            headers=_base_headers,
-            params={"lang": "en_CA"},
-            impersonate="chrome136",
-        )
+    return fetcher.get(
+        "https://apim.canadiantire.ca/v1/category/api/v1/categories?lang=en_CA",
+        headers=_base_headers,
     )
 
 
 def request_category_products(
-    category_id: str, category_level: int, page_number: int = 1
+    fetcher: Fetcher, category_id: str, category_level: int, page_number: int = 1
 ) -> Response:
     """Request one page of the products of a category."""
-    return _run_async(
-        _async_get(
-            f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-{category_level}&q1={category_id}&experience=category;count=48;page={page_number}",
-            headers=_base_headers,
-            impersonate="chrome136",
-        )
+    return fetcher.get(
+        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-{category_level}&q1={category_id}&experience=category;count=48;page={page_number}",
+        headers=_base_headers,
     )
 
 
-def request_product_family(product_code: str) -> Response:
+def request_product_family(fetcher: Fetcher, product_code: str) -> Response:
     """Request the description of a product, including its SKUs."""
-    headers = _base_headers.copy()
-    return _run_async(
-        _async_get(
-            f"https://apim.canadiantire.ca/v1/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
-            headers=headers,
-            timeout=10,
-            impersonate="chrome136",
-        )
+    return fetcher.get(
+        f"https://apim.canadiantire.ca/v1/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
+        headers=_base_headers,
+        timeout=10,
     )
 
 
-def request_price_availability(sku_codes: Sequence[str]) -> Response:
+def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Response:
     """Request the price and availability of some SKUs (at most 50)."""
     url = "https://apim.canadiantire.ca/v1/product/api/v1/product/sku/PriceAvailability/?lang=en_CA&storeId=64"
     headers = _base_headers.copy()
@@ -167,15 +132,7 @@ def request_price_availability(sku_codes: Sequence[str]) -> Response:
         ]
     }
 
-    return _run_async(
-        _async_post(
-            url,
-            headers=headers,
-            json=body,
-            timeout=10,
-            impersonate="chrome136",
-        )
-    )
+    return fetcher.post(url, headers=headers, body=body, timeout=10)
 
 
 class Product:
@@ -272,6 +229,7 @@ class ProductInventory(Iterable):
 
     def __init__(
         self,
+        fetcher: Fetcher,
         category_levels_to_scrape: list[int] | None,
         dev_max_categories: int = 0,
         dev_max_pages_per_category: int = 0,
@@ -281,6 +239,7 @@ class ProductInventory(Iterable):
 
         `on_category_start` is called with the full name of each category, before
         its products are yielded."""
+        self._fetcher = fetcher
         self._on_category_start = on_category_start
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
@@ -307,7 +266,7 @@ class ProductInventory(Iterable):
 
     def _fetch_categories(self) -> _ProductCategories:
         """Fetch the list of categories, create some objects out of it."""
-        response = request_categories()
+        response = request_categories(self._fetcher)
 
         if response.status_code != 200:
             logger.error(response.text)
@@ -351,8 +310,10 @@ class ProductInventory(Iterable):
                 )
                 try:
                     response = request_category_products(
-                        cat.id, level, page_number=page
+                        self._fetcher, cat.id, level, page_number=page
                     )
+                except FetcherUnavailableError:
+                    raise
                 except Exception as e:
                     logger.warning(f"Page request failed with exception: {e}")
                     continue
@@ -401,12 +362,13 @@ class UnknownProductErrorException(RuntimeError):
 class SkusInventory(Iterable):
     """Fetches all SKUs for a given product from the Triangle API."""
 
-    def __init__(self, product_code: str):
+    def __init__(self, fetcher: Fetcher, product_code: str):
+        self._fetcher = fetcher
         self._product_code = product_code
 
     def __iter__(self):
         for ntry in range(5):
-            resp = request_product_family(self._product_code)
+            resp = request_product_family(self._fetcher, self._product_code)
             if resp.status_code == 404:
                 raise NoSuchProductException
             if resp.status_code not in (200, 206):
@@ -443,7 +405,8 @@ class _PriceQueryException(Exception):
 class PriceFetcher(Iterable):
     """Fetches price info for SKUs in batches from the Triangle API."""
 
-    def __init__(self, sku_codes: Iterator[str]):
+    def __init__(self, fetcher: Fetcher, sku_codes: Iterator[str]):
+        self._fetcher = fetcher
         self._sku_codes = sku_codes
 
     @staticmethod
@@ -458,14 +421,15 @@ class PriceFetcher(Iterable):
         if len(batch) > 0:
             yield batch
 
-    @staticmethod
-    def _request_price_infos(sku_codes: Sequence[str]) -> Response:
+    def _request_price_infos(self, sku_codes: Sequence[str]) -> Response:
         for ntry in range(5):
             logger.debug(
                 f"Sending batched price info query request: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}"
             )
             try:
-                response = request_price_availability(sku_codes)
+                response = request_price_availability(self._fetcher, sku_codes)
+            except FetcherUnavailableError:
+                raise
             except Exception as e:
                 logger.warning(
                     f"Batched price info query request failed with exception: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}, exception={e}"
@@ -491,12 +455,12 @@ class PriceFetcher(Iterable):
 
         raise _PriceQueryException("Failed to get product info")
 
-    @staticmethod
     def _get_price_infos(
+        self,
         sku_codes: Sequence[str],
     ) -> Sequence[PriceInfo]:
         try:
-            response_skus = PriceFetcher._request_price_infos(sku_codes).json(
+            response_skus = self._request_price_infos(sku_codes).json(
                 parse_float=decimal.Decimal
             )["skus"]
             logger.debug(f"Received {len(response_skus)} price infos")
@@ -517,7 +481,7 @@ class PriceFetcher(Iterable):
                 price_infos = []
                 for code in sku_codes:
                     try:
-                        single_result = PriceFetcher._get_price_infos([code])
+                        single_result = self._get_price_infos([code])
                         if single_result:
                             price_infos.append(single_result[0])
                         else:
