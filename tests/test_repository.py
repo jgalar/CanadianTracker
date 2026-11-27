@@ -1,3 +1,4 @@
+import datetime
 import decimal
 import os
 import os.path
@@ -219,3 +220,42 @@ def test_products_needing_sku_scrape(repository: storage.ProductRepository):
 
     codes = sorted(p.code for p in repository.products_needing_sku_scrape())
     assert codes == [code for code, _, _ in cases[1:]]
+
+
+@pytest.mark.parametrize(
+    "older_than, expected",
+    [
+        (0, ["0000001", "0000002", "0000003", "0000004"]),
+        (1, ["0000002", "0000003", "0000004"]),
+        (2, ["0000003", "0000004"]),
+        (10, ["0000004"]),
+    ],
+)
+def test_skus_needing_price_scrape(
+    repository: storage.ProductRepository, older_than: int, expected: list[str]
+):
+    product = repository.add_product("1234567P", "Hello", False, "/foo")
+    today = datetime.datetime.combine(datetime.date.today(), datetime.time.min)
+    # Age of the sample of each SKU, None for no sample.
+    ages = [
+        datetime.timedelta(0),
+        # Less than 24 hours old, but from yesterday.
+        datetime.timedelta(seconds=1),
+        datetime.timedelta(days=5),
+        None,
+    ]
+    for index, age in enumerate(ages, start=1):
+        code = f"000000{index}"
+        repository.add_sku(product, code, f"000-000{index}-0")
+        if age is None:
+            continue
+
+        repository.add_product_price_sample(
+            code, decimal.Decimal(1), False, "", discard_equal=False
+        )
+        sku = repository.get_sku_by_code(code)
+        assert sku
+        sku.samples[-1].sample_time = today - age
+
+    codes = sorted(s.code for s in repository.skus_needing_price_scrape(older_than))
+    assert codes == expected

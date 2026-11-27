@@ -59,6 +59,8 @@ Once this is done, you can scrape the prices of the products in the inventory:
 
   $ poetry run ct scrape prices --db-path inventory.sqlite
 
+SKUs already having a price from today are skipped, see ``--older-than``.
+
 Fetch Backends
 --------------
 

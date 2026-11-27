@@ -420,6 +420,21 @@ class ProductRepository:
             )
         )
 
+    def skus_needing_price_scrape(self, older_than: int) -> orm.Query[_StorageSku]:
+        """SKUs without a price sample from the last `older_than` calendar days,
+        today included.  With 0, all SKUs."""
+        if older_than == 0:
+            return self.skus
+
+        # Count whole days, so that running at about the same time every day
+        # with a value of 1 doesn't skip SKUs priced slightly less than 24 hours
+        # earlier.
+        first_day = datetime.date.today() - datetime.timedelta(days=older_than - 1)
+        cutoff = datetime.datetime.combine(first_day, datetime.time.min)
+        return self.skus.filter(
+            ~_StorageSku.samples.any(_StorageProductSample.sample_time >= cutoff)
+        )
+
     def get_product_by_code(self, product_code: str) -> _StorageProduct | None:
         _validate_product_code_format(product_code)
         result = self.products().filter(_StorageProduct.code == product_code)
