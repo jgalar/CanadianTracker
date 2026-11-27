@@ -37,6 +37,6 @@ jobs:
       - name: basedpyright
         run: poetry run basedpyright .
       - name: Run help
-        run: poetry run ctscraper --help
+        run: poetry run ct --help
       - name: Run tests
         run: poetry run pytest

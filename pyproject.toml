@@ -34,9 +34,7 @@ requires = ["poetry-core>=1.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry.scripts]
-ctscraper = "canadiantracker.scraper:cli"
-ctquery = "canadiantracker.query:cli"
-ctserver = "canadiantracker.server:cli"
+ct = "canadiantracker.cli:cli"
 
 [tool.isort]
 profile = "black"

@@ -1,24 +1,12 @@
 import logging
 import shlex
 import tempfile
-from typing import Optional
 
 import click
 import uvicorn
 
-logger = logging.getLogger(__name__)
 
-
-@click.group()
-@click.option("-d", "--debug", is_flag=True, help="Set logging level to DEBUG")
-@click.option("--log-file", help="Log file path")
-def cli(debug: bool, log_file: Optional[str]):
-    logging.basicConfig(
-        level=logging.DEBUG if debug else logging.INFO, filename=log_file
-    )
-
-
-@cli.command()
+@click.command(name="serve", short_help="serve the web UI and REST API")
 @click.option(
     "--db-path",
     required=True,
@@ -34,7 +22,7 @@ def serve(db_path: str, host: str, port: int, reload: bool):
     Serve the web UI and REST API on an HTTP server
     """
     with tempfile.NamedTemporaryFile(
-        prefix="ctserver-serve-", suffix=".env", mode="w"
+        prefix="ct-serve-", suffix=".env", mode="w"
     ) as env_file:
         debug = logging.root.level == logging.DEBUG
 

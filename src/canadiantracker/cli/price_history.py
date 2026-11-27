@@ -1,32 +1,13 @@
 import decimal
-import logging
 import sys
 
 import click
 
-from canadiantracker import cli_utils, storage
-
-logger = logging.getLogger(__name__)
-
-
-@click.group()
-@click.option("-d", "--debug", is_flag=True, help="Set logging level to DEBUG")
-def cli(debug: bool):
-    """
-    CanadianTracker tracks the inventory and prices of your favorite canadian
-    retailer using the internal API that powers canadiantire.ca.
-
-    \b
-    ctquery supports the following commands:
-      - price-history:
-        get the price history of a product
-
-    Use --help on any of the commands for more information on their role and options.
-    """
-    logging.basicConfig(level=logging.DEBUG if debug else logging.INFO)
+from canadiantracker import storage
+from canadiantracker.cli import utils
 
 
-@cli.command(name="price-history", short_help="print price history for a SKU")
+@click.command(name="price-history", short_help="print price history for a SKU")
 @click.option(
     "--db-path",
     required=True,
@@ -43,11 +24,9 @@ def cli(debug: bool):
 @click.argument("sku_code", nargs=1)
 def price_history(db_path: str, format: str, sku_code: str):
     """
-    Fetch SKU properties.
+    Print the price history of a SKU.
     """
-    repository = cli_utils.get_product_repository_from_sqlite_file_check_version(
-        db_path
-    )
+    repository = utils.get_product_repository_from_sqlite_file_check_version(db_path)
 
     sku = repository.get_sku_by_formatted_code(sku_code)
     if sku is None:
@@ -133,7 +112,3 @@ def json_history(sku: storage._StorageSku):
             end="",
         )
     print("]")
-
-
-if __name__ == "__main__":
-    sys.exit(cli())  # pragma: no cover
