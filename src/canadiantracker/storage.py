@@ -473,25 +473,27 @@ class ProductRepository:
 
         logger.debug(f"adding sample for {sku}")
 
+        # Keep the sample starting each price interval, as well as the latest
+        # one.  The last sample can therefore be discarded if it has the same
+        # price as both the new one and the one preceding it.
         if discard_equal:
-            last_sample = (
+            last_samples = (
                 self._session.query(_StorageProductSample)
                 .filter(_StorageProductSample.sku_index == sku.index)
                 .order_by(_StorageProductSample.sample_time.desc())
-                .limit(1)
-                .one_or_none()
+                .limit(2)
+                .all()
             )
 
-            if last_sample:
-                equal = price == last_sample.price
+            if len(last_samples) == 2:
+                last, previous = last_samples
+                redundant = price == last.price == previous.price
                 logger.debug(
-                    f"last price={last_sample.price}, new price={price}, equal={equal}"
+                    f"last price={last.price}, new price={price}, redundant={redundant}"
                 )
 
-                if equal:
-                    self._session.delete(last_sample)
-            else:
-                logger.debug("no previous sample found")
+                if redundant:
+                    self._session.delete(last)
 
         new_sample = _StorageProductSample(
             price=price, in_promo=in_promo, raw_payload=raw_payload, sku=sku
