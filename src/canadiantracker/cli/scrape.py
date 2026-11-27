@@ -33,7 +33,8 @@ def cli():
     \b
     Due to the design of the Canadian Tire API and its relatively poor
     performance, this is done in multiple steps, to be run in this order:
-      - products: fetch the list of products and their static properties
+      - products: fetch the list of products and their static properties, as
+        well as the SKU and price of those having a single SKU
       - skus: fetch the SKUs of the known products
       - prices: fetch the current price of the known SKUs
 
@@ -99,6 +100,8 @@ def scrape_products(
 ):
     """
     Fetch static product properties.
+
+    For products having a single SKU, also record that SKU and its price.
     """
 
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(db_path)
@@ -116,12 +119,31 @@ def scrape_products(
         click.echo(f"  [{index}] {product.code} {product.name}")
 
         try:
-            repository.add_product(
-                product.code, product.name, product.is_in_clearance, product.url
+            entry = repository.add_product(
+                product.code,
+                product.name,
+                product.is_in_clearance,
+                product.url,
+                product.is_multi_sku,
             )
         except ValueError as e:
             logging.warning(
                 f"Failed to add product: code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
+            )
+            continue
+
+        if product.sku is None:
+            continue
+
+        repository.add_sku(entry, product.sku.code, product.sku.formatted_code)
+
+        if product.price is not None:
+            repository.add_product_price_sample(
+                product.sku.code,
+                product.price,
+                product.in_promo,
+                product.raw_payload,
+                discard_equal=True,
             )
 
 

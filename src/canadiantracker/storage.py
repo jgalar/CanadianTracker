@@ -61,15 +61,25 @@ class _StorageProduct(_Base):
     # this will be used to prune stale product entries
     last_listed: Mapped[datetime.datetime | None]
     url: Mapped[str | None]
+    # None if not known
+    is_multi_sku: Mapped[bool | None]
 
     skus: Mapped[list[_StorageSku]] = relationship(back_populates="product")
 
-    def __init__(self, name: str, code: str, is_in_clearance: bool, url: str):
+    def __init__(
+        self,
+        name: str,
+        code: str,
+        is_in_clearance: bool,
+        url: str,
+        is_multi_sku: bool | None = None,
+    ):
         self.name = name
         self.code = code
         self.is_in_clearance = is_in_clearance
         self.last_listed = datetime.datetime.now()
         self.url = url
+        self.is_multi_sku = is_multi_sku
 
     def __repr__(self):
         props = {
@@ -331,7 +341,7 @@ def upgrade_database(path: str):
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "ac8256c291d4"
+    ALEMBIC_REVISION = "b7e2f4a91c35"
 
     def __init__(self, path: str):
         db_url = "sqlite:///" + os.path.abspath(path)
@@ -413,14 +423,25 @@ class ProductRepository:
         result = self.skus.filter(_StorageSku.formatted_code == sku_formatted_code)
         return result.first() if result else None
 
-    def add_product(self, code: str, name: str, is_in_clearance: bool, url: str):
+    def add_product(
+        self,
+        code: str,
+        name: str,
+        is_in_clearance: bool,
+        url: str,
+        is_multi_sku: bool | None = None,
+    ) -> _StorageProduct:
+        """Add a product, or update it if it is already present.
+
+        An `is_multi_sku` of None leaves any known value unchanged."""
         logger.debug("Attempting to add product: code = `%s`", code)
         _validate_product_code_format(code)
         entry = self._session.query(_StorageProduct).filter_by(code=code).first()
         logger.debug("Product %s present in storage", "is" if entry else "is not")
 
         if not entry:
-            self._session.add(_StorageProduct(name, code, is_in_clearance, url))
+            entry = _StorageProduct(name, code, is_in_clearance, url, is_multi_sku)
+            self._session.add(entry)
         else:
             # update last listed time
             entry.last_listed = datetime.datetime.now()
@@ -435,6 +456,11 @@ class ProductRepository:
 
             if entry.is_in_clearance != is_in_clearance:
                 entry.is_in_clearance = is_in_clearance
+
+            if is_multi_sku is not None:
+                entry.is_multi_sku = is_multi_sku
+
+        return entry
 
     def add_sku(self, product: _StorageProduct, code: str, formatted_code: str):
         sku_entry: _StorageSku | None = (

@@ -187,3 +187,16 @@ def test_discard_equal_samples(
 
     samples = sorted(repository.samples, key=lambda s: s.sample_time)
     assert [s.raw_payload for s in samples] == [str(i) for i in kept]
+
+
+def test_multi_sku_flag(repository: storage.ProductRepository):
+    def add(is_multi_sku: bool | None) -> bool | None:
+        return repository.add_product(
+            "1234567P", "Hello", False, "/foo", is_multi_sku
+        ).is_multi_sku
+
+    assert add(None) is None
+    assert add(False) is False
+    # None means unknown, it doesn't erase what we know.
+    assert add(None) is False
+    assert add(True) is True

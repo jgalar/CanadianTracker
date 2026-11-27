@@ -50,6 +50,9 @@ tree to list products from, 1 being the top level, or ``all`` for all levels.
 Different levels can yield different products, but each one adds to the duration
 of the scrape.
 
+``scrape products`` also records the SKU and current price of the products
+having a single SKU.
+
 Once this is done, you can scrape the prices of the products in the inventory:
 
 .. code-block:: console:
