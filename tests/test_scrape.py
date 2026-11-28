@@ -412,3 +412,31 @@ def test_skus_unexpected_response(
         assert result.exit_code == 0
         assert "  failed: 1\n" in result.output
         assert [s.code for s in repository.skus] == ["0000002"]
+
+
+@pytest.mark.parametrize("interval, num_committed", [(0, 1), (3600, 0)])
+def test_periodic_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    interval: float,
+    num_committed: int,
+):
+    db_path = _database_with_products(tmp_path, 2)
+    monkeypatch.setattr(storage.ProductRepository, "COMMIT_INTERVAL", interval)
+    committed: list[int] = []
+
+    def respond(code: str) -> fetch.Response:
+        if code == "0000002P":
+            # What another process sees while the scrape is running.
+            data = storage.DatabaseReader(db_path).read("skus")
+            committed.append(data.total)
+
+        return _skus_response(code[:-1])
+
+    _fake_product_family(monkeypatch, respond)
+
+    result = CliRunner().invoke(cli, ["scrape", "skus", "--db-path", db_path])
+
+    assert result.exit_code == 0, result.output
+    assert committed == [num_committed]
+    assert storage.DatabaseReader(db_path).count("skus") == 2

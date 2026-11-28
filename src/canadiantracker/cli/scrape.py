@@ -158,9 +158,8 @@ def scrape_products(
     except triangle.InvalidCategorySelectorError as e:
         utils.fail(str(e))
 
-    with utils.delayed_interrupt():
+    with utils.database_write(repository):
         summary.category_sync = repository.sync_categories(inventory.iter_categories())
-        repository.flush()
 
     # Products that could not be added, by code: a product can be listed in
     # several categories.
@@ -173,9 +172,8 @@ def scrape_products(
             for index, product in enumerate(inventory, start=1):
                 summary.num_entries = index
                 progress.on_product(index, product)
-                with utils.delayed_interrupt():
+                with utils.database_write(repository):
                     _add_product(repository, product, failures, summary)
-                    repository.flush()
         outcome = "completed"
     except KeyboardInterrupt:
         outcome = "interrupted"
@@ -323,17 +321,15 @@ def scrape_skus(
                     fetcher, product.code, summary.requests
                 )
                 try:
-                    num_skus = 0
-                    for sku in inventory:
-                        num_skus += 1
-                        with utils.delayed_interrupt():
+                    skus = list(inventory)
+                    with utils.database_write(repository):
+                        for sku in skus:
                             result = repository.add_sku(
                                 product, sku.code, sku.formatted_code
                             )
-                            repository.flush()
-                        summary.add_sku(sku.code, result)
+                            summary.add_sku(sku.code, result)
 
-                    if num_skus > 0:
+                    if skus:
                         summary.num_with_skus += 1
                     else:
                         summary.num_without_skus += 1
@@ -409,8 +405,7 @@ def scrape_prices(
             continue
 
         typer.echo(f"[{index}] {info.code} ${info.price:.2f}")
-        with utils.delayed_interrupt():
+        with utils.database_write(repository):
             repository.add_product_price_sample(
                 info.code, info.price, info.in_promo, info.raw_payload, discard_equal
             )
-            repository.flush()
