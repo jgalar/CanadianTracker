@@ -268,7 +268,6 @@ def _add_product(
             product.sku.code,
             product.price,
             product.in_promo,
-            product.raw_payload,
             discard_equal=True,
         )
         summary.add_price(product, price_result)
@@ -458,5 +457,5 @@ def scrape_prices(
         typer.echo(f"[{index}] {info.code} ${info.price:.2f}")
         with utils.database_write(repository):
             repository.add_product_price_sample(
-                info.code, info.price, info.in_promo, info.raw_payload, discard_equal
+                info.code, info.price, info.in_promo, discard_equal
             )

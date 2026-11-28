@@ -11,7 +11,7 @@ from canadiantracker import storage
 from canadiantracker.cli import console
 
 # The columns whose values can be long, truncated to fit the terminal.
-_LONG_COLUMNS = {"name", "url", "raw_payload"}
+_LONG_COLUMNS = {"name", "url"}
 # A truncated column doesn't get narrower than this.
 _MIN_LONG_WIDTH = 10
 # Spaces between two columns.

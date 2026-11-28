@@ -86,24 +86,6 @@ _add_table_command("products_static")
 _add_table_command("skus")
 
 
-@cli.command(name="samples", short_help="show the samples table")
-def samples(
-    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
-    limit: _LimitOption = 100,
-    offset: _OffsetOption = 0,
-    tail: _TailOption = False,
-    full: _FullOption = False,
-    raw_payload: Annotated[
-        bool, typer.Option("--raw-payload", help="Show the raw_payload column")
-    ] = False,
-):
-    """
-    Show the rows of the samples table.
-    """
-    reader = utils.get_database_reader(db_path)
-    excluded = () if raw_payload else ("raw_payload",)
-    table_view.show(reader.read("samples", limit, offset, tail, excluded), full)
-
-
+_add_table_command("samples")
 _add_table_command("categories")
 _add_table_command("product_categories")

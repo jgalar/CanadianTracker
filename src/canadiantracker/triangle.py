@@ -183,7 +183,6 @@ class Product:
         sku: Sku | None = None,
         price: decimal.Decimal | None = None,
         in_promo: bool = False,
-        raw_payload: str = "",
         category_id: str | None = None,
     ):
         self._code = code
@@ -194,7 +193,6 @@ class Product:
         self._sku = sku
         self._price = price
         self._in_promo = in_promo
-        self._raw_payload = raw_payload
         self._category_id = category_id
 
     @classmethod
@@ -238,7 +236,6 @@ class Product:
             sku=sku,
             price=price,
             in_promo=on_sale is not None and on_sale.val,
-            raw_payload=str(result.raw),
             category_id=category_id,
         )
 
@@ -275,10 +272,6 @@ class Product:
     @property
     def in_promo(self) -> bool:
         return self._in_promo
-
-    @property
-    def raw_payload(self) -> str:
-        return self._raw_payload
 
     @property
     def category_id(self) -> str | None:
@@ -345,10 +338,6 @@ class PriceInfo:
     def in_promo(self) -> bool:
         valid_until = self._result.at("priceValidUntil", tjson.Val)
         return not isinstance(valid_until, tjson.NullVal)
-
-    @property
-    def raw_payload(self) -> str:
-        return str(self._result.raw)
 
     def __repr__(self) -> str:
         return str(self.__dict__)

@@ -20,7 +20,7 @@ def db_path(tmp_path: pathlib.Path) -> str:
         if i == 0:
             repository.add_sku(result.product, "1234567", "123-4567-0")
             repository.add_product_price_sample(
-                "1234567", decimal.Decimal("9.99"), False, "payload", False
+                "1234567", decimal.Decimal("9.99"), False, False
             )
     repository.commit()
     return path
@@ -97,17 +97,6 @@ def test_output(db_path: str):
     assert "[bold] 4" in output
     assert "NULL" in output
     assert "rows 1-5 of 5" in output
-
-
-@pytest.mark.parametrize("show", [False, True])
-def test_raw_payload(db_path: str, show: bool):
-    args = ["db", "samples", "--db-path", db_path]
-    if show:
-        args.append("--raw-payload")
-
-    output = CliRunner().invoke(cli, args).output
-
-    assert ("payload" in output) == show
 
 
 @pytest.mark.parametrize("contents", [None, b"", b"not a database" * 100])
