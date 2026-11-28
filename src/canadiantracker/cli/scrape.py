@@ -209,7 +209,11 @@ def scrape_products(
 
 def _print_summary(
     repository: storage.ProductRepository,
-    summary: scrape_summary.ProductsSummary | scrape_summary.SkusSummary,
+    summary: (
+        scrape_summary.ProductsSummary
+        | scrape_summary.SkusSummary
+        | scrape_summary.PricesSummary
+    ),
     outcome: str,
 ):
     try:
@@ -281,6 +285,17 @@ def _print_problems(title: str, problems: list[str]):
     typer.echo(f"\n{title}:")
     for problem in problems:
         typer.echo(f"  {problem}")
+
+
+def _describe_abort(error: triangle.ScrapeAbortedException) -> str:
+    """Return the error message for a scrape stopped because of `error`."""
+    message = f"{error}."
+    if isinstance(error, triangle.AccessDeniedException):
+        message += (
+            '  If using the curl fetch backend, try "ct --fetch-backend chromium".'
+        )
+
+    return message
 
 
 def _split_codes(codes: str) -> list[str]:
@@ -417,12 +432,7 @@ def scrape_skus(
         outcome = "completed"
     except triangle.ScrapeAbortedException as e:
         outcome = "stopped"
-        abort_reason = f"{e}."
-        if isinstance(e, triangle.AccessDeniedException):
-            abort_reason += (
-                "  If using the curl fetch backend, try "
-                '"ct --fetch-backend chromium".'
-            )
+        abort_reason = _describe_abort(e)
     except KeyboardInterrupt:
         outcome = "interrupted"
         raise
@@ -476,16 +486,22 @@ def scrape_prices(
     The prices of all the SKUs are fetched, except of those checked recently (see
     --older-than).  With --skus or --products, only the selected SKUs are
     processed, all of them.
+
+    On a terminal, a progress bar is shown.  Use "ct -d" to also see the prices
+    obtained.
+
+    A summary is shown at the end, even if the scrape is interrupted.  The scrape
+    stops if the retailer keeps refusing the requests, or if the format of its
+    responses seems to have changed.
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
 
+    num_skipped = 0
     if skus is None and products is None:
         query = repository.skus_needing_price_scrape(older_than)
         num_skipped = repository.skus.count() - query.count()
-        if num_skipped > 0:
-            typer.echo(f"Skipping {num_skipped} SKU(s) checked recently")
     else:
         sku_codes = [] if skus is None else _known_sku_codes(repository, skus)
         product_codes = (
@@ -499,24 +515,63 @@ def scrape_prices(
 
         query = repository.selected_skus(sku_codes, product_codes)
 
+    count = query.count()
+    summary = scrape_summary.PricesSummary(
+        num_skus=count,
+        num_skipped=num_skipped,
+        counts_before=repository.counts(),
+    )
+    progress = scrape_progress.PricesProgress(count)
+    failures: list[str] = []
+    abort_reason: str | None = None
+
     def mark_checked(codes: Sequence[str]):
         with utils.database_write(repository):
             repository.mark_prices_checked(codes)
+
+        summary.num_checked += len(codes)
+
+    def add_failure(codes: Sequence[str], reason: str):
+        summary.num_failed += len(codes)
+        failures.append(f"{reason}: {', '.join(codes)}")
 
     price_fetcher = triangle.PriceFetcher(
         utils.get_fetcher(context),
         map(lambda s: s.code, query),
         on_checked=mark_checked,
+        on_failed=add_failure,
+        on_batch_done=progress.on_batch_done,
+        stats=summary.requests,
     )
 
-    for index, info in enumerate(price_fetcher, start=1):
-        # Some responses have null as the current price.
-        if info.price is None:
-            typer.echo(f"[{index}] {info.code} no price")
-            continue
+    # Print the summary even if interrupted.
+    outcome = "failed"
+    try:
+        with progress:
+            for index, info in enumerate(price_fetcher, start=1):
+                progress.on_price(index, info.code, info.price)
+                # Some responses have null as the current price.
+                if info.price is None:
+                    continue
 
-        typer.echo(f"[{index}] {info.code} ${info.price:.2f}")
-        with utils.database_write(repository):
-            repository.add_product_price_sample(
-                info.code, info.price, info.in_promo, discard_equal
-            )
+                with utils.database_write(repository):
+                    result = repository.add_product_price_sample(
+                        info.code, info.price, info.in_promo, discard_equal
+                    )
+
+                summary.add_price(info.price, info.in_promo, result)
+        outcome = "completed"
+    except triangle.ScrapeAbortedException as e:
+        outcome = "stopped"
+        abort_reason = _describe_abort(e)
+    except KeyboardInterrupt:
+        outcome = "interrupted"
+        raise
+    finally:
+        _print_problems(
+            f"Failed to get the price of {summary.num_failed} SKU(s)", failures
+        )
+        _print_summary(repository, summary, outcome)
+
+    if abort_reason is not None:
+        utils.fail(abort_reason)

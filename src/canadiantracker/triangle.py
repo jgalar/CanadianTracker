@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from typing import Callable, Generator, Optional, Tuple
+from typing import Callable, Generator, Tuple
 
 from canadiantracker import tjson
 from canadiantracker.fetch import Fetcher, FetcherUnavailableError, Response
@@ -781,6 +781,13 @@ class UnknownProductErrorException(RuntimeError):
     pass
 
 
+class RequestFailedException(RuntimeError):
+    """Raised when a request doesn't get an answer after a few tries, with the
+    reason as message."""
+
+    pass
+
+
 class UnexpectedResponseException(UnknownProductErrorException):
     """Raised when the response about a product doesn't have the expected
     format."""
@@ -806,13 +813,13 @@ class UnexpectedFormatException(ScrapeAbortedException):
     pass
 
 
-# Attempts at getting the description of a product, and delay between them.
-_PRODUCT_TRIES = 5
-_PRODUCT_RETRY_DELAY = 5
+# Attempts at getting an answer to a request, and delay between them.
+_REQUEST_TRIES = 5
+_RETRY_DELAY = 5
 # Number of requests refused in a row (HTTP 403) after which to give up.
 _MAX_CONSECUTIVE_REFUSALS = 10
-# Number of products in a row with an unexpected response after which to give up,
-# the format having likely changed.
+# Number of unexpected responses in a row after which to give up, the format
+# having likely changed.
 _MAX_CONSECUTIVE_UNEXPECTED = 10
 
 
@@ -826,10 +833,70 @@ class RequestStats:
     num_error_responses: int = 0
     # Latest responses in a row refusing the request.
     num_consecutive_refusals: int = 0
-    # Latest products in a row whose response had an unexpected format.
+    # Latest responses in a row having an unexpected format.
     num_consecutive_unexpected: int = 0
     # Size of the bodies of the responses, encoded in UTF-8.
     num_bytes: int = 0
+
+
+def _error_message(error: Exception) -> str:
+    # str() of a KeyError quotes its message.
+    return str(error.args[0] if isinstance(error, KeyError) else error)
+
+
+def _request_with_retries(
+    send: Callable[[], Response],
+    description: str,
+    stats: RequestStats,
+    is_answer: Callable[[Response], bool],
+) -> Response:
+    """Send a request until getting a response for which `is_answer` returns True,
+    a few times at most.
+
+    `description` names the request in the logs.  Raise RequestFailedException if
+    no try succeeds, and AccessDeniedException if too many requests in a row were
+    refused."""
+    reason = ""
+    for ntry in range(1, _REQUEST_TRIES + 1):
+        if ntry > 1:
+            time.sleep(_RETRY_DELAY)
+
+        stats.num_requests += 1
+        try:
+            response = send()
+        except FetcherUnavailableError:
+            raise
+        except Exception as e:
+            stats.num_failed_requests += 1
+            reason = str(e)
+            logger.warning(
+                f"{description} failed with exception "
+                f"(try {ntry}/{_REQUEST_TRIES}): {e}"
+            )
+            continue
+
+        stats.num_bytes += len(response.text.encode())
+
+        if response.status_code == 403:
+            stats.num_consecutive_refusals += 1
+        else:
+            stats.num_consecutive_refusals = 0
+
+        if is_answer(response):
+            return response
+
+        stats.num_error_responses += 1
+        reason = f"got status code {response.status_code}"
+        logger.warning(f"{description}: {reason} (try {ntry}/{_REQUEST_TRIES})")
+        logger.debug(response.text)
+
+        if stats.num_consecutive_refusals >= _MAX_CONSECUTIVE_REFUSALS:
+            raise AccessDeniedException(
+                f"{stats.num_consecutive_refusals} requests in a row were refused "
+                "(HTTP 403)"
+            )
+
+    raise RequestFailedException(reason)
 
 
 class SkusInventory(Iterable):
@@ -857,13 +924,13 @@ class SkusInventory(Iterable):
             skus = self._parse(response)
         except (KeyError, TypeError, ValueError) as e:
             self._stats.num_consecutive_unexpected += 1
-            reason = f"unexpected response format ({e})"
+            reason = f"unexpected response format ({_error_message(e)})"
             logger.warning(f"Product {self._product_code}: {reason}")
 
             if self._stats.num_consecutive_unexpected >= _MAX_CONSECUTIVE_UNEXPECTED:
                 raise UnexpectedFormatException(
                     f"{self._stats.num_consecutive_unexpected} products in a row had "
-                    f"a response with an unexpected format, the latest: {e}"
+                    f"a response with an unexpected format, the latest: {_error_message(e)}"
                 ) from e
 
             raise UnexpectedResponseException(reason) from e
@@ -893,87 +960,66 @@ class SkusInventory(Iterable):
         return result
 
     def _request(self) -> Response:
-        """Request the description of the product until it succeeds, a few times
-        at most."""
-        reason = ""
-        for ntry in range(1, _PRODUCT_TRIES + 1):
-            if ntry > 1:
-                time.sleep(_PRODUCT_RETRY_DELAY)
-
-            self._stats.num_requests += 1
-            try:
-                response = request_product_family(self._fetcher, self._product_code)
-            except FetcherUnavailableError:
-                raise
-            except Exception as e:
-                self._stats.num_failed_requests += 1
-                reason = str(e)
-                logger.warning(
-                    f"Request of product {self._product_code} failed with exception "
-                    f"(try {ntry}/{_PRODUCT_TRIES}): {e}"
-                )
-                continue
-
-            self._stats.num_bytes += len(response.text.encode())
-
-            if response.status_code == 403:
-                self._stats.num_consecutive_refusals += 1
-            else:
-                self._stats.num_consecutive_refusals = 0
-
-            if response.status_code in (200, 206):
-                return response
-
-            if response.status_code == 404:
-                raise NoSuchProductException
-
-            self._stats.num_error_responses += 1
-            reason = f"got status code {response.status_code}"
-            logger.warning(
-                f"Request of product {self._product_code}: {reason} "
-                f"(try {ntry}/{_PRODUCT_TRIES})"
+        """Request the description of the product."""
+        try:
+            response = _request_with_retries(
+                lambda: request_product_family(self._fetcher, self._product_code),
+                f"Request of product {self._product_code}",
+                self._stats,
+                lambda r: r.status_code in (200, 206, 404),
             )
+        except RequestFailedException as e:
+            raise UnknownProductErrorException(str(e)) from e
 
-            if self._stats.num_consecutive_refusals >= _MAX_CONSECUTIVE_REFUSALS:
-                raise AccessDeniedException(
-                    f"{self._stats.num_consecutive_refusals} requests in a row were "
-                    "refused (HTTP 403)"
-                )
+        if response.status_code == 404:
+            raise NoSuchProductException
 
-        raise UnknownProductErrorException(reason)
+        return response
 
 
 # Error message of a price query in which no SKU is known to the retailer.
 _NO_KNOWN_SKU_ERROR = "Atleast one of SKU/Product must be included"
 
 
-class _PriceQueryException(Exception):
-    """Raised on a non-200 HTTP response when querying prices."""
-
-    def __init__(self, msg: str, request_status_code: Optional[int] = None):
-        super().__init__(msg, request_status_code)
-        self._request_status_code = request_status_code
-
-    @property
-    def request_status_code(self) -> Optional[int]:
-        return self._request_status_code
+def _is_price_answer(response: Response) -> bool:
+    return response.status_code in (200, 400) or (
+        response.status_code == 404 and _NO_KNOWN_SKU_ERROR in response.text
+    )
 
 
 class PriceFetcher(Iterable):
     """Fetches price info for SKUs in batches from the Triangle API."""
+
+    # The API limits requests to that many SKUs.
+    _BATCH_SIZE = 50
 
     def __init__(
         self,
         fetcher: Fetcher,
         sku_codes: Iterator[str],
         on_checked: Callable[[Sequence[str]], None] | None = None,
+        on_failed: Callable[[Sequence[str], str], None] | None = None,
+        on_batch_done: Callable[[int], None] | None = None,
+        stats: RequestStats | None = None,
     ):
-        """`on_checked` is called with the codes of the SKUs about which the
-        retailer answered, after what it said about them has been yielded.  It may
-        not have given a price for all of them."""
+        """Iterating gives what the retailer says about the SKUs `sku_codes`.  It
+        doesn't say anything about some of them.
+
+        After yielding what was obtained about a batch of SKUs, call `on_checked`
+        with the codes of those about which the retailer answered, `on_failed`
+        with the codes of those whose price couldn't be obtained and the reason,
+        and `on_batch_done` with the number of SKUs of the batch.
+
+        If `stats` is given, keep it up to date.
+
+        Iterating raises ScrapeAbortedException if too many requests in a row
+        failed in a way suggesting that all will."""
         self._fetcher = fetcher
         self._sku_codes = sku_codes
         self._on_checked = on_checked
+        self._on_failed = on_failed
+        self._on_batch_done = on_batch_done
+        self._stats = stats if stats is not None else RequestStats()
 
     @staticmethod
     def _batches(it: Iterator, batch_max_size: int) -> Generator[list, None, None]:
@@ -987,96 +1033,113 @@ class PriceFetcher(Iterable):
         if len(batch) > 0:
             yield batch
 
-    def _request_price_infos(self, sku_codes: Sequence[str]) -> Response:
-        for ntry in range(5):
-            logger.debug(
-                f"Sending batched price info query request: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}"
-            )
-            try:
-                response = request_price_availability(self._fetcher, sku_codes)
-            except FetcherUnavailableError:
-                raise
-            except Exception as e:
-                logger.warning(
-                    f"Batched price info query request failed with exception: ntry={ntry} batch_size={len(sku_codes)} sku_codes={sku_codes}, exception={e}"
-                )
-                continue
+    def __iter__(self) -> Iterator[PriceInfo]:
+        for batch in self._batches(self._sku_codes, self._BATCH_SIZE):
+            result = _BatchResult()
+            self._fetch(batch, result)
 
-            if response.status_code == 404 and _NO_KNOWN_SKU_ERROR in response.text:
-                raise _PriceQueryException("None of the SKUs is known", 404)
+            yield from result.infos
 
-            if response.status_code != 200:
-                # Wait a bit before retrying, in case the admin is restarting the container.
-                logger.error(f"Got status code {response.status_code} on try {ntry}")
-                logger.error(response.text)
+            if result.checked and self._on_checked is not None:
+                self._on_checked(result.checked)
 
-                if response.status_code == 400:
-                    raise _PriceQueryException(
-                        "Failed to get product info", response.status_code
-                    )
+            if self._on_failed is not None:
+                for reason, codes in result.failed.items():
+                    self._on_failed(codes, reason)
 
-                time.sleep(5)
-                continue
+            if self._on_batch_done is not None:
+                self._on_batch_done(len(batch))
 
-            return response
-
-        raise _PriceQueryException("Failed to get product info")
-
-    def _get_price_infos(
-        self,
-        sku_codes: Sequence[str],
-    ) -> tuple[list[PriceInfo], list[str]]:
-        """Return the price infos obtained, and the codes of the SKUs about which
-        the retailer answered."""
+    def _fetch(self, sku_codes: Sequence[str], result: _BatchResult):
+        """Ask about the SKUs `sku_codes` and add the outcome to `result`."""
         try:
-            response = self._request_price_infos(sku_codes).json()
-            response_skus = response.at("skus", tjson.ArrayVal)
-            logger.debug(f"Received {len(response_skus)} price infos")
-            infos = [PriceInfo(sku) for sku in response_skus.iter(tjson.ObjVal)]
-            return infos, list(sku_codes)
-
-        except _PriceQueryException as e:
-            # The retailer leaves the SKUs it doesn't know out of its responses,
-            # but fails the request if that leaves none.
-            if e.request_status_code == 404:
-                logger.debug(f"No price info for any of the SKUs {sku_codes}")
-                return [], list(sku_codes)
-
-            logger.warning(
-                f"Price info query failed with status {e.request_status_code}"
+            response = _request_with_retries(
+                lambda: request_price_availability(self._fetcher, sku_codes),
+                f"Price request of {len(sku_codes)} SKU(s) from {sku_codes[0]}",
+                self._stats,
+                _is_price_answer,
             )
-            if e.request_status_code != 400:
-                raise
+        except RequestFailedException as e:
+            result.add_failure(sku_codes, str(e))
+            return
 
-            if len(sku_codes) == 1:
-                logger.debug(f"Skipping price info query for sku '{sku_codes[0]}'")
-                return [], list(sku_codes)
-
+        if response.status_code == 400 and len(sku_codes) > 1:
             # Some SKUs are retired and probing their price will cause the server
             # to return an "internal error" if they are part as part of the
             # requested batch. In those cases, fallback to requesting the prices
             # one by one.
-            logger.debug(
-                "Attempting to process failed price info query batch item by item"
-            )
-            price_infos: list[PriceInfo] = []
-            checked: list[str] = []
+            logger.debug("Requesting the prices of a refused batch one by one")
             for code in sku_codes:
-                single_infos, single_checked = self._get_price_infos([code])
-                price_infos += single_infos
-                checked += single_checked
+                self._fetch([code], result)
 
-            return price_infos, checked
+            return
 
-    def __iter__(self) -> Iterator[PriceInfo]:
-        # The API limits requests to 50 products
-        for batch in self._batches(self._sku_codes, 50):
-            try:
-                price_infos, checked = self._get_price_infos(batch)
-            except _PriceQueryException:
-                continue
+        # The retailer leaves the SKUs it doesn't know out of its responses, but
+        # fails the request if that leaves none.  A request about a single retired
+        # SKU can also be refused.
+        if response.status_code != 200:
+            logger.debug(f"No price info for the SKUs {sku_codes}")
+            result.checked += sku_codes
+            return
 
-            yield from price_infos
+        self._parse(response, sku_codes, result)
 
-            if self._on_checked is not None:
-                self._on_checked(checked)
+    def _parse(
+        self, response: Response, sku_codes: Sequence[str], result: _BatchResult
+    ):
+        """Add to `result` what a response says about the SKUs `sku_codes`."""
+        infos: list[PriceInfo] = []
+        # The SKUs whose description can't be understood.
+        bad_codes: list[str] = []
+        error = None
+
+        try:
+            for item in response.json().at("skus", tjson.ArrayVal).iter(tjson.ObjVal):
+                info = PriceInfo(item)
+                try:
+                    # Check that everything we use can be read.
+                    _ = info.code, info.price, info.in_promo
+                    infos.append(info)
+                except (KeyError, TypeError, ValueError) as e:
+                    error = e
+                    bad_codes.append(info.code)
+        except (KeyError, TypeError, ValueError) as e:
+            # Nothing can be told about the SKUs not understood so far.
+            error = e
+            understood = {info.code for info in infos}
+            bad_codes = [code for code in sku_codes if code not in understood]
+
+        result.infos += infos
+        result.checked += [code for code in sku_codes if code not in bad_codes]
+
+        if error is None:
+            self._stats.num_consecutive_unexpected = 0
+            return
+
+        reason = f"unexpected response format ({_error_message(error)})"
+        logger.warning(f"Price of {len(bad_codes)} SKU(s): {reason}")
+        result.add_failure(bad_codes, reason)
+
+        if infos:
+            self._stats.num_consecutive_unexpected = 0
+            return
+
+        self._stats.num_consecutive_unexpected += 1
+        if self._stats.num_consecutive_unexpected >= _MAX_CONSECUTIVE_UNEXPECTED:
+            raise UnexpectedFormatException(
+                f"{self._stats.num_consecutive_unexpected} responses in a row had an "
+                f"unexpected format, the latest: {_error_message(error)}"
+            )
+
+
+@dataclasses.dataclass
+class _BatchResult:
+    """What was obtained about a batch of SKUs."""
+
+    infos: list[PriceInfo] = dataclasses.field(default_factory=list)
+    checked: list[str] = dataclasses.field(default_factory=list)
+    # Codes of the SKUs whose price couldn't be obtained, by reason.
+    failed: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+
+    def add_failure(self, sku_codes: Sequence[str], reason: str):
+        self.failed.setdefault(reason, []).extend(sku_codes)

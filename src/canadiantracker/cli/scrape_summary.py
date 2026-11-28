@@ -1,9 +1,10 @@
-"""Statistics about the scrapes of products and SKUs, and their display."""
+"""Statistics about the scrapes, and their display."""
 
 from __future__ import annotations
 
 import collections
 import dataclasses
+import decimal
 import time
 
 from canadiantracker import storage, triangle
@@ -361,6 +362,103 @@ class SkusSummary:
                 "",
                 "Database:",
                 f"  SKUs: {counts_after.skus} ({counts_after.skus - before.skus:+})",
+            ]
+
+        return lines
+
+
+@dataclasses.dataclass
+class PricesSummary:
+    """Statistics about a scrape of the prices."""
+
+    # Number of SKUs to process.
+    num_skus: int
+    # Number of SKUs left out for having been checked recently.
+    num_skipped: int = 0
+    # State of the database before the scrape.
+    counts_before: storage.DatabaseCounts | None = None
+    start_time: float = dataclasses.field(default_factory=time.monotonic)
+    requests: triangle.RequestStats = dataclasses.field(
+        default_factory=triangle.RequestStats
+    )
+
+    num_checked: int = 0
+    num_failed: int = 0
+    num_priced: int = 0
+    num_first_prices: int = 0
+    num_unchanged_prices: int = 0
+    num_increased_prices: int = 0
+    num_decreased_prices: int = 0
+    num_on_sale: int = 0
+    num_samples_discarded: int = 0
+
+    def add_price(
+        self,
+        price: decimal.Decimal,
+        in_promo: bool,
+        result: storage.PriceSampleAddResult,
+    ):
+        self.num_priced += 1
+        if result.discarded_previous:
+            self.num_samples_discarded += 1
+
+        if result.previous_price is None:
+            self.num_first_prices += 1
+        elif price > result.previous_price:
+            self.num_increased_prices += 1
+        elif price < result.previous_price:
+            self.num_decreased_prices += 1
+        else:
+            self.num_unchanged_prices += 1
+
+        if in_promo:
+            self.num_on_sale += 1
+
+    def format(
+        self, outcome: str, counts_after: storage.DatabaseCounts | None
+    ) -> list[str]:
+        """Return the lines of the summary of a scrape which ended as described
+        by `outcome`."""
+        requests = self.requests
+        duration = time.monotonic() - self.start_time
+        num_processed = self.num_checked + self.num_failed
+        # A scrape interrupted while recording the prices of a batch has priced
+        # SKUs not yet counted as checked.
+        num_without_price = max(self.num_checked - self.num_priced, 0)
+
+        lines = [
+            f"Summary: scrape {outcome} after {_format_duration(duration)}",
+            "",
+            "Requests:",
+            f"  Sent: {requests.num_requests}",
+            f"    without response: {requests.num_failed_requests}",
+            f"    with an error status: {requests.num_error_responses}",
+            f"  Data received: {_format_size(requests.num_bytes)}",
+            "",
+            "SKUs:",
+            f"  Skipped as recently checked: {self.num_skipped}",
+            f"  Processed: {num_processed} of {self.num_skus}",
+            f"    without price: {num_without_price}",
+            f"    failed: {self.num_failed}",
+            "",
+            "Prices:",
+            f"  SKUs priced: {self.num_priced}",
+            f"    first price: {self.num_first_prices}",
+            f"    unchanged: {self.num_unchanged_prices}",
+            f"    increased: {self.num_increased_prices}",
+            f"    decreased: {self.num_decreased_prices}",
+            f"    on sale: {self.num_on_sale}",
+            f"  Samples added: {self.num_priced}",
+            f"  Redundant samples discarded: {self.num_samples_discarded}",
+        ]
+
+        before = self.counts_before
+        if before is not None and counts_after is not None:
+            lines += [
+                "",
+                "Database:",
+                f"  Price samples: {counts_after.samples} "
+                f"({counts_after.samples - before.samples:+})",
             ]
 
         return lines
