@@ -1,5 +1,6 @@
 import logging
 import re
+from collections.abc import Sequence
 from typing import Annotated
 
 import sqlalchemy.exc
@@ -393,8 +394,8 @@ def scrape_prices(
         typer.Option(
             min=0,
             metavar="DAYS",
-            help="Skip SKUs having a price from the last DAYS calendar days, "
-            "today included (0: skip none)",
+            help="Skip SKUs having a price, or checked, in the last DAYS calendar "
+            "days, today included (0: skip none)",
         ),
     ] = 1,
     discard_equal: Annotated[
@@ -413,9 +414,19 @@ def scrape_prices(
         context, db_path
     )
 
+    skus = repository.skus_needing_price_scrape(older_than)
+    num_skipped = repository.skus.count() - skus.count()
+    if num_skipped > 0:
+        typer.echo(f"Skipping {num_skipped} SKU(s) checked recently")
+
+    def mark_checked(codes: Sequence[str]):
+        with utils.database_write(repository):
+            repository.mark_prices_checked(codes)
+
     price_fetcher = triangle.PriceFetcher(
         utils.get_fetcher(context),
-        map(lambda s: s.code, repository.skus_needing_price_scrape(older_than)),
+        map(lambda s: s.code, skus),
+        on_checked=mark_checked,
     )
 
     for index, info in enumerate(price_fetcher, start=1):

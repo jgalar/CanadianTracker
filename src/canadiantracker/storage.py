@@ -213,6 +213,10 @@ class _StorageSku(_Base):
         index=True,
     )
 
+    # Last time the retailer was asked for the price and answered, even without
+    # giving one.
+    price_checked: Mapped[datetime.datetime | None]
+
     product: Mapped[_StorageProduct] = relationship(back_populates="skus")
 
     samples: Mapped[list[_StorageProductSample]] = relationship(back_populates="sku")
@@ -575,7 +579,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "c81f3a5e92d4"
+    ALEMBIC_REVISION = "d4a7e19b6c35"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
 
@@ -708,14 +712,25 @@ class ProductRepository:
 
     def skus_needing_price_scrape(self, older_than: int) -> orm.Query[_StorageSku]:
         """SKUs without a price sample from the last `older_than` calendar days,
-        today included.  With 0, all SKUs."""
+        today included, and whose price was not checked during those days.  With
+        0, all SKUs."""
         if older_than == 0:
             return self.skus
 
         cutoff = _start_of_recent(older_than)
         return self.skus.filter(
-            ~_StorageSku.samples.any(_StorageProductSample.sample_time >= cutoff)
+            ~_StorageSku.samples.any(_StorageProductSample.sample_time >= cutoff),
+            sqlalchemy.or_(
+                _StorageSku.price_checked.is_(None),
+                _StorageSku.price_checked < cutoff,
+            ),
         )
+
+    def mark_prices_checked(self, sku_codes: Collection[str]):
+        """Record that the price of the SKUs `sku_codes` was just checked."""
+        now = datetime.datetime.now()
+        for sku in self.skus.filter(_StorageSku.code.in_(sku_codes)):
+            sku.price_checked = now
 
     def get_product_by_code(self, product_code: str) -> _StorageProduct | None:
         _validate_product_code_format(product_code)

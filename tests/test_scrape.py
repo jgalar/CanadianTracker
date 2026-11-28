@@ -486,3 +486,68 @@ def test_sku_check_age(tmp_path: pathlib.Path, age: int, older_than: int, due: i
     product.skus_checked -= datetime.timedelta(days=age)
 
     assert repository.products_needing_sku_scrape(older_than).count() == due
+
+
+def test_prices_recently_checked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    db_path = _database_with_products(tmp_path, 1)
+    repository = storage.ProductRepository(db_path)
+    product = repository.products().one()
+    codes = ["0000001", "0000002", "0000003", "0000004"]
+    for code in codes:
+        repository.add_sku(product, code, None)
+    repository.commit()
+    del repository
+
+    requested: list[list[str]] = []
+
+    def respond(fetcher: object, sku_codes: list[str]) -> fetch.Response:
+        requested.append(list(sku_codes))
+        # A retired SKU makes the whole request fail.
+        if "0000003" in sku_codes:
+            return fetch.Response(400, "Bad request")
+        # Only one gets a price.
+        skus = [
+            {"code": c, "currentPrice": {"value": 1}, "priceValidUntil": None}
+            for c in sku_codes
+            if c == "0000001"
+        ]
+        return fetch.Response(200, json.dumps({"skus": skus}))
+
+    monkeypatch.setattr(triangle, "request_price_availability", respond)
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+    args = ["scrape", "prices", "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert "0000001 $1.00" in result.output
+
+    requested.clear()
+    result = CliRunner().invoke(cli, args)
+    assert requested == []
+    assert "Skipping 4 SKU(s) checked recently" in result.output
+
+    assert CliRunner().invoke(cli, [*args, "--older-than", "0"]).exit_code == 0
+    assert requested[0] == codes
+
+
+def test_prices_failed_request(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    db_path = _database_with_products(tmp_path, 1)
+    repository = storage.ProductRepository(db_path)
+    repository.add_sku(repository.products().one(), "0000001", None)
+    repository.commit()
+    del repository
+
+    monkeypatch.setattr(
+        triangle,
+        "request_price_availability",
+        lambda f, sku_codes: fetch.Response(500, "Error"),
+    )
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+
+    result = CliRunner().invoke(cli, ["scrape", "prices", "--db-path", db_path])
+
+    assert result.exit_code == 0, result.output
+    repository = storage.ProductRepository(db_path)
+    assert repository.skus_needing_price_scrape(1).count() == 1

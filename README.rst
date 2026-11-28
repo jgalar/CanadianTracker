@@ -121,7 +121,8 @@ Once this is done, you can scrape the prices of the products in the inventory:
 
   $ poetry run ct scrape prices
 
-SKUs already having a price from today are skipped, see ``--older-than``.
+SKUs already having a price from today are skipped, as well as those for which
+the retailer gave none today, see ``--older-than``.
 
 Inspecting the Database
 -----------------------
