@@ -283,6 +283,41 @@ def _print_problems(title: str, problems: list[str]):
         typer.echo(f"  {problem}")
 
 
+def _split_codes(codes: str) -> list[str]:
+    """Split a comma-separated list of codes."""
+    return [code.strip() for code in codes.split(",") if code.strip()]
+
+
+def _known_product_codes(
+    repository: storage.ProductRepository, codes: str
+) -> list[str]:
+    """Split a comma-separated list of codes of products, all of which must be in
+    the database."""
+    result = _split_codes(codes)
+    try:
+        known = {product.code for product in repository.products(codes=result)}
+    except ValueError as e:
+        utils.fail(str(e))
+
+    _check_known("product", result, known)
+    return result
+
+
+def _known_sku_codes(repository: storage.ProductRepository, codes: str) -> list[str]:
+    """Split a comma-separated list of codes of SKUs, all of which must be in the
+    database."""
+    result = _split_codes(codes)
+    known = {sku.code for sku in repository.selected_skus(result, [])}
+    _check_known("SKU", result, known)
+    return result
+
+
+def _check_known(kind: str, codes: list[str], known: set[str]):
+    unknown = [code for code in codes if code not in known]
+    if unknown:
+        utils.fail(f"No {kind} in the database with code {', '.join(unknown)}")
+
+
 @cli.command(name="skus", short_help="fetch product SKUs")
 def scrape_skus(
     context: typer.Context,
@@ -322,17 +357,15 @@ def scrape_skus(
         context, db_path
     )
 
-    products_list: list[str] | None = None
-    if products is not None:
-        products_list = products.split(",")
-
     num_skipped = 0
-    if products_list is None:
+    if products is None:
         products_query = repository.products_needing_sku_scrape(older_than)
         count = products_query.count()
         num_skipped = repository.products_needing_sku_scrape().count() - count
     else:
-        products_query = repository.products(codes=products_list)
+        products_query = repository.products(
+            codes=_known_product_codes(repository, products)
+        )
         count = products_query.count()
 
     fetcher = utils.get_fetcher(context)
@@ -417,6 +450,17 @@ def scrape_prices(
             "days, today included (0: skip none)",
         ),
     ] = 1,
+    skus: Annotated[
+        str | None,
+        typer.Option(metavar="SKUS", help="Comma-separated list of SKU codes to price"),
+    ] = None,
+    products: Annotated[
+        str | None,
+        typer.Option(
+            metavar="PRODUCTS",
+            help="Comma-separated list of product codes whose SKUs to price",
+        ),
+    ] = None,
     discard_equal: Annotated[
         bool,
         typer.Option(
@@ -428,15 +472,32 @@ def scrape_prices(
 ):
     """
     Fetch current product prices.
+
+    The prices of all the SKUs are fetched, except of those checked recently (see
+    --older-than).  With --skus or --products, only the selected SKUs are
+    processed, all of them.
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
 
-    skus = repository.skus_needing_price_scrape(older_than)
-    num_skipped = repository.skus.count() - skus.count()
-    if num_skipped > 0:
-        typer.echo(f"Skipping {num_skipped} SKU(s) checked recently")
+    if skus is None and products is None:
+        query = repository.skus_needing_price_scrape(older_than)
+        num_skipped = repository.skus.count() - query.count()
+        if num_skipped > 0:
+            typer.echo(f"Skipping {num_skipped} SKU(s) checked recently")
+    else:
+        sku_codes = [] if skus is None else _known_sku_codes(repository, skus)
+        product_codes = (
+            [] if products is None else _known_product_codes(repository, products)
+        )
+        for product in repository.products(codes=product_codes):
+            if not product.skus:
+                typer.echo(
+                    f'No known SKU for product {product.code}, see "ct scrape skus"'
+                )
+
+        query = repository.selected_skus(sku_codes, product_codes)
 
     def mark_checked(codes: Sequence[str]):
         with utils.database_write(repository):
@@ -444,7 +505,7 @@ def scrape_prices(
 
     price_fetcher = triangle.PriceFetcher(
         utils.get_fetcher(context),
-        map(lambda s: s.code, skus),
+        map(lambda s: s.code, query),
         on_checked=mark_checked,
     )
 

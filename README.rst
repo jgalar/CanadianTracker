@@ -130,6 +130,14 @@ Once this is done, you can scrape the prices of the products in the inventory:
 SKUs already having a price from today are skipped, as well as those for which
 the retailer gave none today, see ``--older-than``.
 
+To only fetch the prices of some SKUs, whether recently checked or not, give
+their codes with ``--skus``, or the codes of their products with
+``--products``:
+
+.. code-block:: console
+
+  $ poetry run ct scrape prices --skus 1234567,7654321 --products 1234567P
+
 Inspecting the Database
 -----------------------
 
