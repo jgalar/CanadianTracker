@@ -942,9 +942,18 @@ class _PriceQueryException(Exception):
 class PriceFetcher(Iterable):
     """Fetches price info for SKUs in batches from the Triangle API."""
 
-    def __init__(self, fetcher: Fetcher, sku_codes: Iterator[str]):
+    def __init__(
+        self,
+        fetcher: Fetcher,
+        sku_codes: Iterator[str],
+        on_checked: Callable[[Sequence[str]], None] | None = None,
+    ):
+        """`on_checked` is called with the codes of the SKUs about which the
+        retailer answered, after what it said about them has been yielded.  It may
+        not have given a price for all of them."""
         self._fetcher = fetcher
         self._sku_codes = sku_codes
+        self._on_checked = on_checked
 
     @staticmethod
     def _batches(it: Iterator, batch_max_size: int) -> Generator[list, None, None]:
@@ -995,54 +1004,52 @@ class PriceFetcher(Iterable):
     def _get_price_infos(
         self,
         sku_codes: Sequence[str],
-    ) -> Sequence[PriceInfo]:
+    ) -> tuple[list[PriceInfo], list[str]]:
+        """Return the price infos obtained, and the codes of the SKUs about which
+        the retailer answered."""
         try:
             response = self._request_price_infos(sku_codes).json()
             response_skus = response.at("skus", tjson.ArrayVal)
             logger.debug(f"Received {len(response_skus)} price infos")
-            return [PriceInfo(sku) for sku in response_skus.iter(tjson.ObjVal)]
+            infos = [PriceInfo(sku) for sku in response_skus.iter(tjson.ObjVal)]
+            return infos, list(sku_codes)
 
-        except _PriceQueryException as batch_query_exception:
+        except _PriceQueryException as e:
             logger.warning(
-                f"Price info query failed with status {batch_query_exception.request_status_code}"
+                f"Price info query failed with status {e.request_status_code}"
             )
-            if batch_query_exception.request_status_code == 400 and len(sku_codes) > 1:
-                # Some SKUs are retired and probing their price will cause the server
-                # to return an "internal error" if they are part as part of the
-                # requested batch. In those cases, fallback to requesting the prices
-                # one by one.
-                logger.debug(
-                    "Attempting to process failed price info query batch item by item"
-                )
-                price_infos = []
-                for code in sku_codes:
-                    try:
-                        single_result = self._get_price_infos([code])
-                        if single_result:
-                            price_infos.append(single_result[0])
-                        else:
-                            logger.debug(
-                                f"No price info returned for sku '{code}', skipping"
-                            )
-                    except _PriceQueryException as single_query_exception:
-                        logger.warning(
-                            f"Individual price info query failed with status {single_query_exception.request_status_code}"
-                        )
-                        if single_query_exception.request_status_code == 400:
-                            logger.debug(f"Skipping price info query for sku '{code}'")
-                            continue
-                        else:
-                            raise single_query_exception
+            if e.request_status_code != 400:
+                raise
 
-                return price_infos
-            else:
-                raise batch_query_exception
+            if len(sku_codes) == 1:
+                logger.debug(f"Skipping price info query for sku '{sku_codes[0]}'")
+                return [], list(sku_codes)
+
+            # Some SKUs are retired and probing their price will cause the server
+            # to return an "internal error" if they are part as part of the
+            # requested batch. In those cases, fallback to requesting the prices
+            # one by one.
+            logger.debug(
+                "Attempting to process failed price info query batch item by item"
+            )
+            price_infos: list[PriceInfo] = []
+            checked: list[str] = []
+            for code in sku_codes:
+                single_infos, single_checked = self._get_price_infos([code])
+                price_infos += single_infos
+                checked += single_checked
+
+            return price_infos, checked
 
     def __iter__(self) -> Iterator[PriceInfo]:
         # The API limits requests to 50 products
         for batch in self._batches(self._sku_codes, 50):
             try:
-                for price_info in self._get_price_infos(batch):
-                    yield price_info
+                price_infos, checked = self._get_price_infos(batch)
             except _PriceQueryException:
-                pass
+                continue
+
+            yield from price_infos
+
+            if self._on_checked is not None:
+                self._on_checked(checked)
