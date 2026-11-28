@@ -215,7 +215,7 @@
       </a>
       {#if skuDetails}
         <h1 class="text-2xl font-bold text-gray-900">{skuDetails.product_name}</h1>
-        <p class="text-sm text-gray-500">SKU: {skuDetails.formatted_code}</p>
+        <p class="text-sm text-gray-500">SKU: {skuDetails.formatted_code || skuDetails.code}</p>
       {:else}
         <h1 class="text-2xl font-bold text-gray-900">SKU: {skuCode}</h1>
       {/if}

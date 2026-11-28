@@ -13,7 +13,7 @@
         Name: {{ sku.product.name }}
         <br>
         {% if sku_url %}
-        <a href="https://canadiantire.ca{{ sku_url }}">{{ sku.formatted_code }}</a>
+        <a href="https://canadiantire.ca{{ sku_url }}">{{ sku.formatted_code or sku.code }}</a>
         {% endif %}
     </p>
 

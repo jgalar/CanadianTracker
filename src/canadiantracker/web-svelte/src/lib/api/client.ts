@@ -47,7 +47,7 @@ export async function getSkuSamples(skuCode: string): Promise<PriceSample[]> {
 
 export interface SkuDetails {
   code: string;
-  formatted_code: string;
+  formatted_code: string | null;
   product_name: string;
   product_code: string;
 }

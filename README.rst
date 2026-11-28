@@ -109,7 +109,7 @@ incomplete.  The last page of a category is not checked.
 
 ``scrape skus`` skips a product which can't be fetched after a few tries, and
 reports it at the end.  It stops if the retailer keeps refusing the requests (HTTP
-403).
+403), or if the responses about many products in a row can't be understood.
 
 ``scrape products`` also records the SKU and current price of the products
 having a single SKU, which ``scrape skus`` then skips.

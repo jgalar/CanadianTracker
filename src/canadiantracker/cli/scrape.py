@@ -287,7 +287,8 @@ def scrape_skus(
     processed.
 
     A summary is shown at the end, even if the scrape is interrupted.  The scrape
-    stops if the retailer keeps refusing the requests.
+    stops if the retailer keeps refusing the requests, or if the format of its
+    responses seems to have changed.
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
@@ -310,7 +311,7 @@ def scrape_skus(
     progress = scrape_progress.SkusProgress(count)
     missing: list[str] = []
     failures: list[str] = []
-    refusal: str | None = None
+    abort_reason: str | None = None
 
     # Print the summary even if interrupted.
     outcome = "failed"
@@ -345,9 +346,14 @@ def scrape_skus(
 
                 progress.on_product_done()
         outcome = "completed"
-    except triangle.AccessDeniedException as e:
+    except triangle.ScrapeAbortedException as e:
         outcome = "stopped"
-        refusal = str(e)
+        abort_reason = f"{e}."
+        if isinstance(e, triangle.AccessDeniedException):
+            abort_reason += (
+                "  If using the curl fetch backend, try "
+                '"ct --fetch-backend chromium".'
+            )
     except KeyboardInterrupt:
         outcome = "interrupted"
         raise
@@ -358,11 +364,8 @@ def scrape_skus(
         )
         _print_summary(repository, summary, outcome)
 
-    if refusal is not None:
-        utils.fail(
-            f"{refusal}.  If using the curl fetch backend, try "
-            '"ct --fetch-backend chromium".'
-        )
+    if abort_reason is not None:
+        utils.fail(abort_reason)
 
 
 @cli.command(name="prices", short_help="fetch current product prices")

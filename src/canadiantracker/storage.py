@@ -216,7 +216,7 @@ class _StorageSku(_Base):
     def __init__(
         self,
         code: str,
-        formatted_code: str,
+        formatted_code: str | None,
         product: _StorageProduct,
     ):
         self.code = code
@@ -737,7 +737,7 @@ class ProductRepository:
         return ProductAddResult(entry, is_new=False, updated_fields=updated_fields)
 
     def add_sku(
-        self, product: _StorageProduct, code: str, formatted_code: str
+        self, product: _StorageProduct, code: str, formatted_code: str | None
     ) -> SkuAddResult:
         sku_entry: _StorageSku | None = (
             self._session.query(_StorageSku).filter_by(code=code).first()
@@ -752,6 +752,9 @@ class ProductRepository:
             return SkuAddResult.NEW
         else:
             logger.debug(f"  SKU {code} is already present")
+            if sku_entry.formatted_code is None:
+                sku_entry.formatted_code = formatted_code
+
             if sku_entry.product.code != product.code:
                 # A sku with this code already exists, but it is
                 # associated with a different product. These kind of "migrations"

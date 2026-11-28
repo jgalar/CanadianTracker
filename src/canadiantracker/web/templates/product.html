@@ -15,7 +15,7 @@
 
     <ul>
         {% for sku in product.skus %}
-            <li><a href="/skus/{{ sku.code }}">{{ sku.formatted_code }}</a></li>
+            <li><a href="/skus/{{ sku.code }}">{{ sku.formatted_code or sku.code }}</a></li>
         {% endfor %}
     </ul>
 </body>
