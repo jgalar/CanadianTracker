@@ -205,7 +205,8 @@ class _StorageSku(_Base):
     code: Mapped[str]
     formatted_code: Mapped[str | None]
     product_index: Mapped[int] = mapped_column(
-        sqlalchemy.ForeignKey("products_static.index")
+        sqlalchemy.ForeignKey("products_static.index"),
+        index=True,
     )
 
     product: Mapped[_StorageProduct] = relationship(back_populates="skus")
@@ -557,7 +558,7 @@ def upgrade_database(path: str):
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "c3a9d5e17f42"
+    ALEMBIC_REVISION = "a4f09b2d6c18"
 
     def __init__(self, path: str):
         path = os.path.abspath(path)

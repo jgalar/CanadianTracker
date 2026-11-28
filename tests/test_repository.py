@@ -72,15 +72,25 @@ def test_get_product_by_code_wrong_code_format(repository: storage.ProductReposi
         repository.get_product_by_code("1234567p")
 
 
-# Create a database at an old revision, containing one product.
-def create_old_database(path: str, sku: str):
+# Create a database at the given revision, or bring it to that revision.
+def migrate_to(path: str, revision: str):
     engine = sqlalchemy.create_engine(f"sqlite:///{path}")
     config = alembic.config.Config()
     config.set_main_option("script_location", "canadiantracker:migrations")
 
     with engine.begin() as connection:
         config.attributes["connection"] = connection
-        alembic.command.upgrade(config, "4e2a96338a6c")
+        alembic.command.upgrade(config, revision)
+
+    engine.dispose()
+
+
+# Create a database at an old revision, containing one product.
+def create_old_database(path: str, sku: str):
+    migrate_to(path, "4e2a96338a6c")
+    engine = sqlalchemy.create_engine(f"sqlite:///{path}")
+
+    with engine.begin() as connection:
         connection.execute(
             sqlalchemy.text(
                 "INSERT INTO products_static (name, code, sku) "
@@ -346,3 +356,50 @@ def test_create_database_keeps_existing_file(tmp_path: str):
 
     with open(path) as f:
         assert f.read() == "precious"
+
+
+def test_upgrade_sample_sku_index(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    create_old_database(path, "123-4567-8")
+    storage.upgrade_database(path)
+
+    repository = storage.ProductRepository(path)
+    repository.add_product_price_sample(
+        "1234567", decimal.Decimal("2"), False, "{}", False
+    )
+    repository.commit()
+
+    connection = sqlite3.connect(path)
+    types = connection.execute("SELECT typeof(sku_index) FROM samples").fetchall()
+    assert types == [("integer",)]
+    # Looking for the samples of each SKU must not scan the whole table.
+    plan = connection.execute(
+        "EXPLAIN QUERY PLAN SELECT * FROM skus WHERE NOT EXISTS "
+        '(SELECT 1 FROM samples WHERE skus."index" = samples.sku_index)'
+    ).fetchall()
+    connection.close()
+    assert any("USING" in row[-1] and "ix_samples_sku_index" in row[-1] for row in plan)
+
+
+@pytest.mark.parametrize("sku_index, valid", [("1", True), ("garbage", False)])
+def test_upgrade_text_sku_index(tmp_path: str, sku_index: str, valid: bool):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "e5b1c7d83a20")
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "INSERT INTO samples (sample_time, sku_index, in_promo, price_cents) "
+        "VALUES ('2026-01-01 00:00:00.000000', ?, 0, 100)",
+        (sku_index,),
+    )
+    connection.commit()
+    connection.close()
+    before = dump_database(path)
+
+    if valid:
+        storage.upgrade_database(path)
+        data = storage.DatabaseReader(path).read("samples")
+        assert data.rows[0][2] == 1
+    else:
+        with pytest.raises(storage.DatabaseUpgradeException, match="non-integer"):
+            storage.upgrade_database(path)
+        assert dump_database(path) == before
