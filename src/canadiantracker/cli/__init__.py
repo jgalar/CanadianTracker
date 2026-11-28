@@ -16,6 +16,7 @@ from canadiantracker.cli import (
     prune_samples,
     scrape,
     serve,
+    upgrade,
     utils,
 )
 
@@ -79,6 +80,7 @@ cli.add_typer(api.cli, name="api", short_help="explore the retailer's API")
 cli.add_typer(db.cli, name="db", short_help="show the contents of the database")
 cli.add_typer(scrape.cli, name="scrape", short_help="fetch data from the retailer")
 cli.command(name="init", short_help="create an empty database")(init.init)
+cli.command(name="upgrade", short_help="upgrade the database schema")(upgrade.upgrade)
 cli.command(name="price-history", short_help="print price history for a SKU")(
     price_history.price_history
 )

@@ -13,6 +13,7 @@ performance, it does so in multiple steps implemented as the following commands:
 All functionality is available through the ``ct`` command:
 
 - ``ct init``: create an empty database
+- ``ct upgrade``: upgrade the schema of a database
 - ``ct db``: show the contents of the database
 - ``ct scrape``: fetch products, SKUs and prices
 - ``ct price-history``: print the price history of a SKU
@@ -50,9 +51,9 @@ The commands using a database take its path from the ``--db-path`` option or the
 directory by default.  Only ``ct init`` creates a database, the other commands
 fail if there is none.
 
-``ct scrape`` and ``ct prune-samples`` upgrade the database if its schema is out
-of date. An upgrade that fails leaves the database unchanged.
-``ct price-history`` and the web server require an up-to-date database.
+``ct upgrade`` upgrades the database if its schema is out of date, as do
+``ct scrape`` and ``ct prune-samples``.  An upgrade that fails leaves the
+database unchanged.  The other commands require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
 of products:

@@ -88,7 +88,17 @@ def _fail_database_not_found(
 def _fail_invalid_revision(
     error: storage.InvalidDatabaseRevisionException,
 ) -> NoReturn:
-    fail(f"{error}\n\nMake sure the database is at the latest revision.")
+    fail(f'{error}\n\nIf the database is outdated, upgrade it with "ct upgrade".')
+
+
+def upgrade_database(path: str) -> bool:
+    """Upgrade the database at `path` if needed, and return whether it was."""
+    try:
+        return storage.upgrade_database(path)
+    except storage.DatabaseNotFoundException as e:
+        _fail_database_not_found(e)
+    except storage.DatabaseUpgradeException as e:
+        fail(str(e))
 
 
 def get_database_reader(path: str) -> storage.DatabaseReader:
@@ -120,13 +130,7 @@ def get_product_repository_from_sqlite_file_auto_upgrade(
 
     The changes are committed when the current command finishes, even if it
     fails or is interrupted."""
-    try:
-        storage.upgrade_database(path)
-    except storage.DatabaseNotFoundException as e:
-        _fail_database_not_found(e)
-    except storage.DatabaseUpgradeException as e:
-        fail(str(e))
-
+    upgrade_database(path)
     repository = get_product_repository_from_sqlite_file_check_version(path)
 
     # Don't rely on the destruction of the repository to commit: its session can
