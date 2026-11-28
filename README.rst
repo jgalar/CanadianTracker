@@ -34,6 +34,10 @@ can easily run the project from the development tree:
   # Install all dependencies to a virtual environment
   $ poetry install
 
+``ct --install-completion`` sets up the completion of ``ct`` commands in your
+shell, by modifying its configuration (``--show-completion`` prints the script
+instead).  Completion works where ``ct`` is in the ``PATH``, such as in the
+activated virtual environment, not through ``poetry run``.
 
 Create an empty database:
 
