@@ -153,7 +153,8 @@ def request_product_family(fetcher: Fetcher, product_code: str) -> Response:
 
 def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Response:
     """Request the price and availability of some SKUs (at most 50)."""
-    url = "https://apim.canadiantire.ca/v1/product/api/v1/product/sku/PriceAvailability/?lang=en_CA&storeId=64"
+    # The one used by the product pages of the site.
+    url = "https://www.canadiantire.ca/api/v1/product/api/v2/product/sku/PriceAvailability?lang=en_CA&storeId=64"
     headers = _base_headers.copy()
     headers["content-type"] = "application/json"
 
@@ -336,8 +337,8 @@ class PriceInfo:
 
     @property
     def in_promo(self) -> bool:
-        valid_until = self._result.at("priceValidUntil", tjson.Val)
-        return not isinstance(valid_until, tjson.NullVal)
+        on_sale = self._result.opt_at("isOnSale", tjson.BoolVal)
+        return on_sale is not None and on_sale.val
 
     def __repr__(self) -> str:
         return str(self.__dict__)
@@ -942,6 +943,10 @@ class SkusInventory(Iterable):
         raise UnknownProductErrorException(reason)
 
 
+# Error message of a price query in which no SKU is known to the retailer.
+_NO_KNOWN_SKU_ERROR = "Atleast one of SKU/Product must be included"
+
+
 class _PriceQueryException(Exception):
     """Raised on a non-200 HTTP response when querying prices."""
 
@@ -997,14 +1002,15 @@ class PriceFetcher(Iterable):
                 )
                 continue
 
+            if response.status_code == 404 and _NO_KNOWN_SKU_ERROR in response.text:
+                raise _PriceQueryException("None of the SKUs is known", 404)
+
             if response.status_code != 200:
                 # Wait a bit before retrying, in case the admin is restarting the container.
                 logger.error(f"Got status code {response.status_code} on try {ntry}")
                 logger.error(response.text)
 
-                if "Request failed with status code 404" in response.text:
-                    raise _PriceQueryException("Failed to get product info", 404)
-                elif response.status_code == 400:
+                if response.status_code == 400:
                     raise _PriceQueryException(
                         "Failed to get product info", response.status_code
                     )
@@ -1030,6 +1036,12 @@ class PriceFetcher(Iterable):
             return infos, list(sku_codes)
 
         except _PriceQueryException as e:
+            # The retailer leaves the SKUs it doesn't know out of its responses,
+            # but fails the request if that leaves none.
+            if e.request_status_code == 404:
+                logger.debug(f"No price info for any of the SKUs {sku_codes}")
+                return [], list(sku_codes)
+
             logger.warning(
                 f"Price info query failed with status {e.request_status_code}"
             )
