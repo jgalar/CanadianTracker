@@ -7,12 +7,14 @@ import logging
 import os
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 import alembic.command
 import alembic.config
+import alembic.runtime.migration
+import alembic.script
 import sqlalchemy
 from sqlalchemy import event, func, orm
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
@@ -367,8 +369,22 @@ class InvalidDatabaseRevisionException(Exception):
         self._msg = msg
 
 
+class DatabaseNotFoundException(Exception):
+    """Raised when there is no database at the given path."""
+
+    def __init__(self, path: str):
+        super().__init__(f"No database at {path}")
+
+
+class DatabaseCreationException(Exception):
+    """Raised when a database can't be created."""
+
+    def __init__(self, msg: str):
+        super().__init__(f"Failed to create database: {msg}")
+
+
 class DatabaseUpgradeException(Exception):
-    """Raised when the database can't be initialized or upgraded."""
+    """Raised when the database can't be upgraded."""
 
     def __init__(self, msg: str):
         super().__init__(f"Failed to upgrade database: {msg}")
@@ -417,70 +433,102 @@ def _begin_transaction(connection: sqlalchemy.Connection):
     connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
-def _is_up_to_date(engine: sqlalchemy.Engine) -> bool:
+def _is_up_to_date(path: str) -> bool:
     """Return whether the database is at the expected revision.
 
-    Return False if the database is empty or at some other revision.  Raise
-    DatabaseUpgradeException if it contains tables but no revision."""
-    with engine.connect() as connection:
-        tables = sqlalchemy.inspect(connection).get_table_names()
-        if not tables:
-            return False
+    Return False if it is at some other revision.  Raise
+    DatabaseUpgradeException if it has no revision."""
+    engine = sqlalchemy.create_engine("sqlite:///" + path)
+    try:
+        with engine.connect() as connection:
+            revs = []
+            if sqlalchemy.inspect(connection).has_table(_AlembicRevision.__tablename__):
+                query = sqlalchemy.select(_AlembicRevision.version_num)
+                revs = connection.execute(query).scalars().all()
 
-        revs = []
-        if _AlembicRevision.__tablename__ in tables:
-            query = sqlalchemy.select(_AlembicRevision.version_num)
-            revs = connection.execute(query).scalars().all()
+            if not revs:
+                raise DatabaseUpgradeException("database has no alembic revision")
 
-        if not revs:
-            raise DatabaseUpgradeException(
-                "database is not empty, but has no alembic revision"
-            )
-
-        return revs == [ProductRepository.ALEMBIC_REVISION]
+            return revs == [ProductRepository.ALEMBIC_REVISION]
+    finally:
+        engine.dispose()
 
 
-def upgrade_database(path: str):
-    """Bring the database at `path` to the expected revision.
+def _migrate(path: str, on_version_apply: Callable[..., None] | None = None):
+    """Apply the migrations the database at `path` lacks, in a single
+    transaction.
 
-    The database is created if it does not exist.  All migrations are applied in
-    a single transaction: on failure, raise DatabaseUpgradeException and leave
-    the database as it was."""
-    path = os.path.abspath(path)
-    existed = os.path.exists(path)
+    If given, call `on_version_apply` after each of them, as described for the
+    Alembic option of that name."""
     engine = sqlalchemy.create_engine("sqlite:///" + path)
     event.listen(engine, "connect", _disable_driver_transactions)
     event.listen(engine, "begin", _begin_transaction)
-    success = False
 
     try:
-        if not _is_up_to_date(engine):
-            logger.info(
-                "%s database %s", "Upgrading" if existed else "Initializing", path
-            )
-            config = alembic.config.Config()
-            config.set_main_option("script_location", "canadiantracker:migrations")
+        config = alembic.config.Config()
+        config.set_main_option("script_location", "canadiantracker:migrations")
 
-            with engine.begin() as connection:
-                config.attributes["connection"] = connection
-                alembic.command.upgrade(config, ProductRepository.ALEMBIC_REVISION)
+        if on_version_apply is not None:
+            config.attributes["on_version_apply"] = on_version_apply
 
+        with engine.begin() as connection:
+            config.attributes["connection"] = connection
+            alembic.command.upgrade(config, ProductRepository.ALEMBIC_REVISION)
+    finally:
+        engine.dispose()
+
+
+def create_database(path: str):
+    """Create an empty database at `path`.
+
+    Raise DatabaseCreationException if there is already a file there, or if the
+    database can't be created."""
+    path = os.path.abspath(path)
+    try:
+        # Fail if the file exists, so that it is never overwritten.
+        with open(path, "x"):
+            pass
+    except FileExistsError as e:
+        raise DatabaseCreationException(f"{path} already exists") from e
+    except OSError as e:
+        raise DatabaseCreationException(str(e)) from e
+
+    success = False
+    try:
+        _migrate(path)
         success = True
+    except Exception as e:
+        raise DatabaseCreationException(str(e)) from e
+    finally:
+        # Don't leave an unusable file behind.
+        if not success:
+            os.remove(path)
+
+
+def _log_migration(step: alembic.runtime.migration.MigrationInfo, **_: object):
+    revision = step.up_revision
+    assert isinstance(revision, alembic.script.Script)
+    logger.info("Applied migration %s: %s", revision.revision, revision.doc)
+
+
+def upgrade_database(path: str):
+    """Bring the existing database at `path` to the expected revision.
+
+    All migrations are applied in a single transaction: on failure, raise
+    DatabaseUpgradeException and leave the database as it was.  Raise
+    DatabaseNotFoundException if there is no database."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise DatabaseNotFoundException(path)
+
+    try:
+        if not _is_up_to_date(path):
+            logger.info("Upgrading database %s", path)
+            _migrate(path, _log_migration)
     except DatabaseUpgradeException:
         raise
     except Exception as e:
         raise DatabaseUpgradeException(str(e)) from e
-    finally:
-        engine.dispose()
-
-        # Don't leave behind the empty file created by a failed initialization.
-        if (
-            not success
-            and not existed
-            and os.path.exists(path)
-            and os.path.getsize(path) == 0
-        ):
-            os.remove(path)
 
 
 class ProductRepository:
@@ -489,7 +537,12 @@ class ProductRepository:
     ALEMBIC_REVISION = "c3a9d5e17f42"
 
     def __init__(self, path: str):
-        db_url = "sqlite:///" + os.path.abspath(path)
+        path = os.path.abspath(path)
+        # SQLite would create the file.
+        if not os.path.isfile(path):
+            raise DatabaseNotFoundException(path)
+
+        db_url = "sqlite:///" + path
         logger.debug(f"Creating ProductRepository with url {db_url}")
         self._engine = sqlalchemy.create_engine(db_url, echo=False)
 

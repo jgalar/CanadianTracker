@@ -1,7 +1,6 @@
 import contextlib
 import logging
 import signal
-import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from types import FrameType
@@ -23,9 +22,16 @@ class FetchOptions:
     chromium_profile: str
 
 
+DEFAULT_DB_PATH = "inventory.sqlite"
+
 DbPathOption = Annotated[
     str,
-    typer.Option("--db-path", metavar="PATH", help="Path to sqlite db instance"),
+    typer.Option(
+        "--db-path",
+        metavar="PATH",
+        envvar="CT_DB_PATH",
+        help="Path to sqlite db instance",
+    ),
 ]
 
 
@@ -73,16 +79,21 @@ def get_fetcher(context: typer.Context) -> fetch.Fetcher:
     return fetcher
 
 
+def _fail_database_not_found(
+    error: storage.DatabaseNotFoundException,
+) -> NoReturn:
+    fail(f'{error}.  Create one with "ct init", or select one with --db-path.')
+
+
 def get_product_repository_from_sqlite_file_check_version(
     path: str,
 ) -> storage.ProductRepository:
     try:
         return storage.get_product_repository_from_sqlite_file(path)
+    except storage.DatabaseNotFoundException as e:
+        _fail_database_not_found(e)
     except storage.InvalidDatabaseRevisionException as e:
-        print(e)
-        print()
-        print("Make sure the database is at the latest revision.")
-        sys.exit(1)
+        fail(f"{e}\n\nMake sure the database is at the latest revision.")
 
 
 def get_product_repository_from_sqlite_file_auto_upgrade(
@@ -90,15 +101,16 @@ def get_product_repository_from_sqlite_file_auto_upgrade(
     path: str,
 ) -> storage.ProductRepository:
     """Like get_product_repository_from_sqlite_file_check_version, but first
-    initialize or upgrade the database as needed.
+    upgrade the database as needed.
 
     The changes are committed when the current command finishes, even if it
     fails or is interrupted."""
     try:
         storage.upgrade_database(path)
+    except storage.DatabaseNotFoundException as e:
+        _fail_database_not_found(e)
     except storage.DatabaseUpgradeException as e:
-        print(e)
-        sys.exit(1)
+        fail(str(e))
 
     repository = get_product_repository_from_sqlite_file_check_version(path)
 

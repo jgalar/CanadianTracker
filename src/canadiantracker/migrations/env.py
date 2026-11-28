@@ -89,7 +89,12 @@ def run_migrations_online() -> None:
 
 def run_migrations_on_connection(connection: Connection) -> None:
     """Run migrations on a connection whose transaction the caller manages."""
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        # Called after each migration.
+        on_version_apply=config.attributes.get("on_version_apply", ()),
+    )
 
     with context.begin_transaction():
         context.run_migrations()

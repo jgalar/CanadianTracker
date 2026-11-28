@@ -42,7 +42,7 @@ def scrape():
       - skus: fetch the SKUs of the known products
       - prices: fetch the current price of the known SKUs
 
-    The database is created or upgraded as needed.
+    The database, created with "ct init", is upgraded as needed.
 
     Use --help on any of the commands for more information on their role and options.
     """
@@ -67,10 +67,10 @@ def _parse_category_levels(value: str | None) -> list[int] | None:
 @cli.command(name="products", short_help="fetch static product properties")
 def scrape_products(
     context: typer.Context,
-    db_path: utils.DbPathOption,
     categories: Annotated[
         list[str] | None, typer.Argument(metavar="CATEGORIES")
     ] = None,
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     category_levels: Annotated[
         str | None,
         typer.Option(
@@ -268,7 +268,7 @@ def _print_problems(title: str, problems: list[str]):
 @cli.command(name="skus", short_help="fetch product SKUs")
 def scrape_skus(
     context: typer.Context,
-    db_path: utils.DbPathOption,
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     products: Annotated[
         str | None,
         typer.Option(
@@ -317,7 +317,7 @@ def scrape_skus(
 @cli.command(name="prices", short_help="fetch current product prices")
 def scrape_prices(
     context: typer.Context,
-    db_path: utils.DbPathOption,
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     older_than: Annotated[
         int,
         typer.Option(

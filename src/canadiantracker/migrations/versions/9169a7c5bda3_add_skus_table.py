@@ -6,6 +6,7 @@ Create Date: 2022-06-20 09:59:54.418820
 
 """
 
+import logging
 import re
 
 import sqlalchemy as sa
@@ -16,6 +17,8 @@ revision = "9169a7c5bda3"
 down_revision = "4e2a96338a6c"
 branch_labels = None
 depends_on = None
+
+logger = logging.getLogger("canadiantracker.migrations")
 
 
 # Ensure the formatting of `sku` is "123-4567-8" (i.e. add the possibly missing
@@ -62,7 +65,7 @@ def upgrade() -> None:
     # table.
 
     # For each product...
-    print(">>> Reading product list, generating SKU list")
+    logger.debug("Reading product list, generating SKU list")
     added_sku_codes = set()
     for (
         index,
@@ -94,7 +97,7 @@ def upgrade() -> None:
                     "url": url,
                     "sku_codes": sku_codes,
                 }
-                print("Duplicate sku entry, ignoring an entry: " + str(db_entry))
+                logger.warning(f"Duplicate sku entry, ignoring an entry: {db_entry}")
                 continue
 
             sku_values.append(
@@ -107,7 +110,7 @@ def upgrade() -> None:
 
             added_sku_codes.add(sku_code)
 
-    print(">>> Creating skus table")
+    logger.debug("Creating skus table")
     # Now that we know the data looks sane, create the new table.
     skus_table = op.create_table(
         "skus",
@@ -139,13 +142,13 @@ def upgrade() -> None:
     ):
         sku_code_to_index[code] = index
 
-    print(">>> Dropping products_static.sku column")
+    logger.debug("Dropping products_static.sku column")
     # Drop the `sku` column.
     with op.batch_alter_table("products_static") as batch_op:
         batch_op.drop_column("sku")  # type: ignore
 
     # Create a new table for the samples
-    print(">>> Creating samples table")
+    logger.debug("Creating samples table")
     samples_table = op.create_table(
         "samples",
         sa.Column("index", sa.Integer(), nullable=False),
@@ -164,7 +167,7 @@ def upgrade() -> None:
         raise RuntimeError("Failed to create samples table")
 
     # Go over each sample.
-    print(">>> Generating new sample values")
+    logger.debug("Generating new sample values")
     i = 0
     sample_values = []
     sample_count = db.execute(
@@ -196,7 +199,7 @@ def upgrade() -> None:
         # For those, see if there is a product with that code, and create a SKU
         # entry from that.
         if sku_code not in sku_code_to_index:
-            print(f"Could not find SKU with code {sku_code}")
+            logger.debug(f"Could not find SKU with code {sku_code}")
             prod_row = db.execute(
                 sa.text(
                     'SELECT "index" FROM products_static WHERE code = :sku_code LIMIT 1'
@@ -205,8 +208,8 @@ def upgrade() -> None:
             ).first()
             if prod_row is not None:
                 product_index = prod_row[0]
-                print(
-                    f"  -> Found a product with that code (index {product_index}), creating a SKU from that"
+                logger.debug(
+                    f"Found a product with code {sku_code} (index {product_index}), creating a SKU from that"
                 )
                 ret = db.execute(
                     sa.insert(skus_table).values(
@@ -222,7 +225,9 @@ def upgrade() -> None:
                 sku_code_to_index[sku_code] = sku_index
             else:
                 # No SKU nor product with that code.  Weird, but there's nothing we can do.
-                print("  -> Could not find product with that code, dropping sample")
+                logger.warning(
+                    f"No SKU nor product with code {sku_code}, dropping sample"
+                )
                 continue
 
         sku_index = sku_code_to_index[sku_code]
@@ -239,12 +244,12 @@ def upgrade() -> None:
 
         i += 1
         if i % 10000 == 0:
-            print(f"{i}/{sample_count}")
+            logger.info(f"Converted {i} of {sample_count} samples")
 
-    print(">>> Inserting new samples")
+    logger.debug("Inserting new samples")
     op.bulk_insert(samples_table, sample_values)
 
-    print(">>> Dropping products_dynamic table")
+    logger.debug("Dropping products_dynamic table")
     op.drop_table("products_dynamic")
 
 

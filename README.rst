@@ -12,6 +12,7 @@ performance, it does so in multiple steps implemented as the following commands:
 
 All functionality is available through the ``ct`` command:
 
+- ``ct init``: create an empty database
 - ``ct scrape``: fetch products, SKUs and prices
 - ``ct price-history``: print the price history of a SKU
 - ``ct prune-samples``: prune redundant price samples
@@ -33,8 +34,19 @@ can easily run the project from the development tree:
   $ poetry install
 
 
-``ct scrape`` and ``ct prune-samples`` create the database if it does not exist,
-and upgrade it if its schema is out of date. An upgrade that fails leaves the database unchanged.
+Create an empty database:
+
+.. code-block:: console
+
+  $ poetry run ct init
+
+The commands using a database take its path from the ``--db-path`` option or the
+``CT_DB_PATH`` environment variable, ``inventory.sqlite`` in the current
+directory by default.  Only ``ct init`` creates a database, the other commands
+fail if there is none.
+
+``ct scrape`` and ``ct prune-samples`` upgrade the database if its schema is out
+of date. An upgrade that fails leaves the database unchanged.
 ``ct price-history`` and the web server require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
@@ -42,8 +54,8 @@ of products:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape products --db-path inventory.sqlite
-  $ poetry run ct scrape skus --db-path inventory.sqlite
+  $ poetry run ct scrape products
+  $ poetry run ct scrape skus
 
 By default, products are listed from all categories of the category tree, which
 takes a long time.  ``--category-levels`` restricts this to a comma-separated
@@ -55,7 +67,7 @@ Alternatively, list the products of specific categories, whose IDs are shown by
 
 .. code-block:: console
 
-  $ poetry run ct scrape products --db-path inventory.sqlite DC0001337 DC0001812
+  $ poetry run ct scrape products DC0001337 DC0001812
 
 Each argument is a category selector:
 
@@ -78,7 +90,7 @@ of all those under it:
 
 .. code-block:: console
 
-  $ poetry run ct scrape products --db-path inventory.sqlite DC0000001 'DC0000001/**'
+  $ poetry run ct scrape products DC0000001 'DC0000001/**'
 
 A category selected several times is only listed once.
 
@@ -96,7 +108,7 @@ Once this is done, you can scrape the prices of the products in the inventory:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape prices --db-path inventory.sqlite
+  $ poetry run ct scrape prices
 
 SKUs already having a price from today are skipped, see ``--older-than``.
 
@@ -175,7 +187,7 @@ To serve the web interface locally, on port 5000 by default:
 
 .. code-block:: console
 
-  $ poetry run ct serve --db-path inventory.sqlite
+  $ poetry run ct serve
 
 Set ``CTSERVER_USE_SVELTE=1`` to serve the Svelte frontend.
 
