@@ -53,7 +53,8 @@ fail if there is none.
 
 ``ct upgrade`` upgrades the database if its schema is out of date, as do
 ``ct scrape`` and ``ct prune-samples``.  An upgrade that fails leaves the
-database unchanged.  The other commands require an up-to-date database.
+database unchanged.  After an upgrade, the database is vacuumed to give back the
+unused space, which temporarily needs more disk space.  The other commands require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
 of products:

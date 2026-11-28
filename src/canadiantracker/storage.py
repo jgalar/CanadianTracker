@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime
 import decimal
 import enum
@@ -542,10 +543,24 @@ def _log_migration(step: alembic.runtime.migration.MigrationInfo, **_: object):
     logger.info("Applied migration %s: %s", revision.revision, revision.doc)
 
 
+def _vacuum(path: str):
+    """Give back the unused space of the database at `path` to the file system.
+
+    This is not necessary to use it: only log a warning on failure."""
+    logger.info("Compacting database %s", path)
+    try:
+        # VACUUM can't run in a transaction: don't let the driver open one.
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as c:
+            c.execute("VACUUM")
+    except sqlite3.Error as e:
+        logger.warning(f"Failed to compact the database: {e}")
+
+
 def upgrade_database(path: str) -> bool:
     """Bring the existing database at `path` to the expected revision.
 
-    Return False if it was already at that revision.
+    Return False if it was already at that revision.  Otherwise, also compact
+    it, as migrations can leave much unused space.
 
     All migrations are applied in a single transaction: on failure, raise
     DatabaseUpgradeException and leave the database as it was.  Raise
@@ -560,11 +575,13 @@ def upgrade_database(path: str) -> bool:
 
         logger.info("Upgrading database %s", path)
         _migrate(path, _log_migration)
-        return True
     except DatabaseUpgradeException:
         raise
     except Exception as e:
         raise DatabaseUpgradeException(str(e)) from e
+
+    _vacuum(path)
+    return True
 
 
 def _start_of_recent(num_days: int) -> datetime.datetime:

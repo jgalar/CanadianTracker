@@ -428,3 +428,46 @@ def test_upgrade_drops_raw_payload(tmp_path: str):
         100,
         1,
     )
+
+
+def test_upgrade_compacts_database(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "e92b6f4c1a57")
+    connection = sqlite3.connect(path)
+    connection.executemany(
+        "INSERT INTO samples "
+        "(sample_time, sku_index, in_promo, raw_payload, price_cents) "
+        "VALUES ('2026-01-01 00:00:00.000000', 1, 0, ?, 100)",
+        [("x" * 1000,)] * 1000,
+    )
+    connection.commit()
+    connection.close()
+    size_before = os.path.getsize(path)
+
+    assert storage.upgrade_database(path)
+
+    assert os.path.getsize(path) < size_before / 4
+
+
+# The upgrade is done even if the database can't be compacted afterwards.
+def test_upgrade_compaction_failure(
+    tmp_path: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "e92b6f4c1a57")
+    real_connect = sqlite3.connect
+
+    def connect(database: str, **kwargs: object) -> sqlite3.Connection:
+        # Only fail the connection made to compact.
+        if kwargs.get("isolation_level", "") is None:
+            raise sqlite3.OperationalError("disk is full")
+
+        return real_connect(database)
+
+    monkeypatch.setattr(storage.sqlite3, "connect", connect)
+
+    assert storage.upgrade_database(path)
+
+    assert "Failed to compact the database: disk is full" in caplog.text
+    monkeypatch.undo()
+    assert storage.DatabaseReader(path).count("samples") == 0
