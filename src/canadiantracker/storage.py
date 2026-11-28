@@ -5,9 +5,10 @@ import decimal
 import enum
 import logging
 import os
+import pathlib
 import re
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
@@ -16,6 +17,7 @@ import alembic.config
 import alembic.runtime.migration
 import alembic.script
 import sqlalchemy
+import sqlalchemy.exc
 from sqlalchemy import event, func, orm
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
@@ -43,6 +45,27 @@ class DatabaseCounts:
     samples: int
     categories: int
     product_categories: int
+
+
+@dataclass
+class TableColumn:
+    """A column of a database table."""
+
+    name: str
+    is_numeric: bool
+
+
+@dataclass
+class TableRows:
+    """Consecutive rows of a database table."""
+
+    columns: list[TableColumn]
+    # The values, as stored, in the order of `columns`.
+    rows: list[tuple[object, ...]]
+    # Position of the first of these rows in the table, starting at 0.
+    first_row: int
+    # Number of rows of the whole table.
+    total: int
 
 
 @dataclass
@@ -851,3 +874,100 @@ class ProductRepository:
 
 def get_product_repository_from_sqlite_file(path: str) -> ProductRepository:
     return ProductRepository(path)
+
+
+# The tables holding the data, in the order they are listed.
+DATA_TABLES = tuple(
+    model.__tablename__
+    for model in (
+        _StorageProduct,
+        _StorageSku,
+        _StorageProductSample,
+        _StorageCategory,
+        _StorageProductCategory,
+    )
+)
+
+
+class DatabaseReader:
+    """Read the tables of a database, as stored, without ever modifying it."""
+
+    def __init__(self, path: str):
+        """Raise DatabaseNotFoundException if there is no database at `path`, and
+        InvalidDatabaseRevisionException if it is not at the expected
+        revision."""
+        absolute_path = pathlib.Path(path).absolute()
+        if not absolute_path.is_file():
+            raise DatabaseNotFoundException(str(absolute_path))
+
+        uri = absolute_path.as_uri() + "?mode=ro"
+        self._engine = sqlalchemy.create_engine(
+            "sqlite://", creator=lambda: sqlite3.connect(uri, uri=True)
+        )
+
+        try:
+            with self._engine.connect() as connection:
+                query = sqlalchemy.select(_AlembicRevision.version_num)
+                revs = connection.execute(query).scalars().all()
+        except sqlalchemy.exc.DatabaseError as e:
+            raise InvalidDatabaseRevisionException(str(e.orig)) from e
+
+        if revs != [ProductRepository.ALEMBIC_REVISION]:
+            raise InvalidDatabaseRevisionException(
+                f"expected {ProductRepository.ALEMBIC_REVISION}, "
+                f"got {', '.join(map(str, revs)) or 'none'}"
+            )
+
+    def count(self, table_name: str) -> int:
+        """Return the number of rows of a table of DATA_TABLES."""
+        query = sqlalchemy.select(func.count()).select_from(
+            sqlalchemy.table(table_name)
+        )
+        with self._engine.connect() as connection:
+            return connection.execute(query).scalar_one()
+
+    def read(
+        self,
+        table_name: str,
+        limit: int = 0,
+        offset: int = 0,
+        from_end: bool = False,
+        excluded_columns: Collection[str] = (),
+    ) -> TableRows:
+        """Return rows of a table of DATA_TABLES, in primary key order.
+
+        Skip `offset` rows, then return at most `limit` of them, or all if it is
+        0.  If `from_end` is True, count both from the end of the table.  Leave
+        out the columns named in `excluded_columns`."""
+        table = _Base.metadata.tables[table_name]
+        columns = [c for c in table.columns if c.name not in excluded_columns]
+        total = self.count(table_name)
+
+        num_rows = max(total - offset, 0)
+        if limit != 0:
+            num_rows = min(num_rows, limit)
+        first_row = total - offset - num_rows if from_end else offset
+        first_row = max(first_row, 0)
+
+        # Columns without a type, so that the values are not converted.
+        query = (
+            sqlalchemy.select(*(sqlalchemy.column(c.name) for c in columns))
+            .select_from(sqlalchemy.table(table_name))
+            .order_by(*(sqlalchemy.column(c.name) for c in table.primary_key))
+            .limit(num_rows)
+            .offset(first_row)
+        )
+        with self._engine.connect() as connection:
+            rows = [tuple(row) for row in connection.execute(query)]
+
+        return TableRows(
+            columns=[
+                TableColumn(
+                    c.name, isinstance(c.type, (sqlalchemy.Integer, sqlalchemy.Boolean))
+                )
+                for c in columns
+            ],
+            rows=rows,
+            first_row=first_row,
+            total=total,
+        )
