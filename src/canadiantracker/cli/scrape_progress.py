@@ -1,8 +1,9 @@
-"""Show the progress of `ct scrape products`."""
+"""Show the progress of the `ct scrape` commands."""
 
 import logging
 import sys
 from collections.abc import Iterable
+from typing import Self
 
 import rich.console
 import rich.progress
@@ -16,23 +17,22 @@ logger = logging.getLogger(__name__)
 
 
 class _Progress(rich.progress.Progress):
-    """Progress bars, with the name of the current category below them."""
+    """Progress bars, with the name of the current item below them."""
 
-    category = ""
+    current_item = ""
 
     def get_renderables(self) -> Iterable[rich.console.RenderableType]:
         yield self.make_tasks_table(self.tasks)
-        yield rich.text.Text(self.category, no_wrap=True, overflow="ellipsis")
+        yield rich.text.Text(self.current_item, no_wrap=True, overflow="ellipsis")
 
 
-class ProductsProgress:
-    """Show the progress of a scrape of the products.  Use as a context manager
-    around the iteration on the inventory, passing the `on_*` methods to it.
+class _ScrapeProgress:
+    """Show the progress of a scrape.  Use as a context manager around it.
 
     If stderr is a terminal, show progress bars there.
 
-    Also print a line for each step of the scrape and each product.  If a bar is
-    shown on the same terminal, only do it when debugging."""
+    Also print a line for each step of the scrape.  If a bar is shown on the same
+    terminal, only do it when debugging."""
 
     def __init__(self):
         show_bars = console.stderr.is_interactive
@@ -51,15 +51,29 @@ class ProductsProgress:
             # What is written to stdout must stay there.
             redirect_stdout=False,
         )
-        self._counting_task: rich.progress.TaskID | None = None
-        self._listing_task: rich.progress.TaskID | None = None
 
-    def __enter__(self) -> "ProductsProgress":
+    def __enter__(self) -> Self:
         self._progress.start()
         return self
 
     def __exit__(self, *exc_info: object):
         self._progress.stop()
+
+    def _line(self, line: str):
+        if self._print_lines:
+            typer.echo(line)
+        elif logger.isEnabledFor(logging.DEBUG):
+            console.stderr.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+class ProductsProgress(_ScrapeProgress):
+    """Show the progress of a scrape of the products.  Pass the `on_*` methods to
+    the inventory."""
+
+    def __init__(self):
+        super().__init__()
+        self._counting_task: rich.progress.TaskID | None = None
+        self._listing_task: rich.progress.TaskID | None = None
 
     def on_categories(self, categories: list[tuple[str, int]]):
         self._counting_task = self._progress.add_task(
@@ -71,7 +85,7 @@ class ProductsProgress:
 
     def on_page_count(self, name: str, num_pages: int, index: int, num_categories: int):
         assert self._counting_task is not None
-        self._progress.category = name
+        self._progress.current_item = name
         self._progress.update(self._counting_task, completed=index)
         if index == num_categories:
             # Show it before the first page is listed, which can take a while.
@@ -83,7 +97,7 @@ class ProductsProgress:
 
     def on_page(self, progress: triangle.PageProgress):
         assert self._listing_task is not None
-        self._progress.category = progress.category_name
+        self._progress.current_item = progress.category_name
         # The total number of pages can change while scraping.
         self._progress.update(
             self._listing_task,
@@ -102,8 +116,19 @@ class ProductsProgress:
     def on_product(self, index: int, product: triangle.Product):
         self._line(f"  [{index}] {product.code} {product.name}")
 
-    def _line(self, line: str):
-        if self._print_lines:
-            typer.echo(line)
-        elif logger.isEnabledFor(logging.DEBUG):
-            console.stderr.print(line, markup=False, highlight=False, soft_wrap=True)
+
+class SkusProgress(_ScrapeProgress):
+    """Show the progress of a scrape of the SKUs of `num_products` products."""
+
+    def __init__(self, num_products: int):
+        super().__init__()
+        self._num_products = num_products
+        self._task = self._progress.add_task("Fetching SKUs", total=num_products)
+
+    def on_product(self, index: int, code: str, name: str):
+        """Call before processing the product of the given index, from 1."""
+        self._progress.current_item = f"{code} {name}"
+        self._line(f"[{index}/{self._num_products}] {code} {name}")
+
+    def on_product_done(self):
+        self._progress.advance(self._task)

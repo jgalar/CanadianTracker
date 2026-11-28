@@ -758,43 +758,117 @@ class NoSuchProductException(RuntimeError):
 
 
 class UnknownProductErrorException(RuntimeError):
-    """Raised when an unknown error occurs while fetching a product."""
+    """Raised when a product can't be fetched, with the reason as message."""
 
     pass
+
+
+class AccessDeniedException(RuntimeError):
+    """Raised when the retailer keeps refusing requests."""
+
+    pass
+
+
+# Attempts at getting the description of a product, and delay between them.
+_PRODUCT_TRIES = 5
+_PRODUCT_RETRY_DELAY = 5
+# Number of requests refused in a row (HTTP 403) after which to give up.
+_MAX_CONSECUTIVE_REFUSALS = 10
+
+
+@dataclasses.dataclass
+class RequestStats:
+    """Statistics about the requests of a scrape."""
+
+    num_requests: int = 0
+    # Requests which got no response, and those which got an error status.
+    num_failed_requests: int = 0
+    num_error_responses: int = 0
+    # Latest responses in a row refusing the request.
+    num_consecutive_refusals: int = 0
+    # Size of the bodies of the responses, encoded in UTF-8.
+    num_bytes: int = 0
 
 
 class SkusInventory(Iterable):
     """Fetches all SKUs for a given product from the Triangle API."""
 
-    def __init__(self, fetcher: Fetcher, product_code: str):
+    def __init__(
+        self, fetcher: Fetcher, product_code: str, stats: RequestStats | None = None
+    ):
+        """If `stats` is given, keep it up to date.  Share it between the
+        products of a scrape, to notice when all requests get refused."""
         self._fetcher = fetcher
         self._product_code = product_code
+        self._stats = stats if stats is not None else RequestStats()
 
-    def __iter__(self):
-        for ntry in range(5):
-            resp = request_product_family(self._fetcher, self._product_code)
-            if resp.status_code == 404:
-                raise NoSuchProductException
-            if resp.status_code not in (200, 206):
-                logger.error(f"Got status code {resp.status_code} on try {ntry}")
-                time.sleep(5)
-                continue
+    def __iter__(self) -> Iterator[Sku]:
+        """Raise NoSuchProductException if the product doesn't exist,
+        UnknownProductErrorException if it can't be fetched after a few tries, and
+        AccessDeniedException if too many requests in a row were refused."""
+        response = self._request()
 
-            # Some stale products didn't have a skus list in the response.  The
-            # CT website was broken for those, so we just ignore them.
-            skus = resp.json().opt_at("skus", tjson.ArrayVal)
-            if skus is None:
-                return
-
-            for sku in skus.iter(tjson.ObjVal):
-                yield Sku(
-                    sku.at("code", tjson.StrVal).val,
-                    sku.at("formattedCode", tjson.StrVal).val,
-                )
-
+        # Some stale products didn't have a skus list in the response.  The
+        # CT website was broken for those, so we just ignore them.
+        skus = response.json().opt_at("skus", tjson.ArrayVal)
+        if skus is None:
             return
 
-        raise UnknownProductErrorException
+        for sku in skus.iter(tjson.ObjVal):
+            yield Sku(
+                sku.at("code", tjson.StrVal).val,
+                sku.at("formattedCode", tjson.StrVal).val,
+            )
+
+    def _request(self) -> Response:
+        """Request the description of the product until it succeeds, a few times
+        at most."""
+        reason = ""
+        for ntry in range(1, _PRODUCT_TRIES + 1):
+            if ntry > 1:
+                time.sleep(_PRODUCT_RETRY_DELAY)
+
+            self._stats.num_requests += 1
+            try:
+                response = request_product_family(self._fetcher, self._product_code)
+            except FetcherUnavailableError:
+                raise
+            except Exception as e:
+                self._stats.num_failed_requests += 1
+                reason = str(e)
+                logger.warning(
+                    f"Request of product {self._product_code} failed with exception "
+                    f"(try {ntry}/{_PRODUCT_TRIES}): {e}"
+                )
+                continue
+
+            self._stats.num_bytes += len(response.text.encode())
+
+            if response.status_code == 403:
+                self._stats.num_consecutive_refusals += 1
+            else:
+                self._stats.num_consecutive_refusals = 0
+
+            if response.status_code in (200, 206):
+                return response
+
+            if response.status_code == 404:
+                raise NoSuchProductException
+
+            self._stats.num_error_responses += 1
+            reason = f"got status code {response.status_code}"
+            logger.warning(
+                f"Request of product {self._product_code}: {reason} "
+                f"(try {ntry}/{_PRODUCT_TRIES})"
+            )
+
+            if self._stats.num_consecutive_refusals >= _MAX_CONSECUTIVE_REFUSALS:
+                raise AccessDeniedException(
+                    f"{self._stats.num_consecutive_refusals} requests in a row were "
+                    "refused (HTTP 403)"
+                )
+
+        raise UnknownProductErrorException(reason)
 
 
 class _PriceQueryException(Exception):

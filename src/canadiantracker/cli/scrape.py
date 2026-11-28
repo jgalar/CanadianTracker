@@ -190,7 +190,7 @@ def scrape_products(
 
 def _print_summary(
     repository: storage.ProductRepository,
-    summary: scrape_summary.ProductsSummary,
+    summary: scrape_summary.ProductsSummary | scrape_summary.SkusSummary,
     outcome: str,
 ):
     try:
@@ -282,6 +282,12 @@ def scrape_skus(
 
     Single-SKU products whose SKU is already known are skipped, unless selected
     with --products.
+
+    On a terminal, a progress bar is shown.  Use "ct -d" to also see the products
+    processed.
+
+    A summary is shown at the end, even if the scrape is interrupted.  The scrape
+    stops if the retailer keeps refusing the requests.
     """
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
@@ -297,21 +303,66 @@ def scrape_skus(
         products_query = repository.products(codes=products_list)
 
     count = products_query.count()
-
     fetcher = utils.get_fetcher(context)
+    summary = scrape_summary.SkusSummary(
+        num_products=count, counts_before=repository.counts()
+    )
+    progress = scrape_progress.SkusProgress(count)
+    missing: list[str] = []
+    failures: list[str] = []
+    refusal: str | None = None
 
-    for index, product in enumerate(products_query, start=1):
-        typer.echo(f"[{index}/{count}] {product.code} {product.name}")
+    # Print the summary even if interrupted.
+    outcome = "failed"
+    try:
+        with progress:
+            for index, product in enumerate(products_query, start=1):
+                progress.on_product(index, product.code, product.name)
+                inventory = triangle.SkusInventory(
+                    fetcher, product.code, summary.requests
+                )
+                try:
+                    num_skus = 0
+                    for sku in inventory:
+                        num_skus += 1
+                        with utils.delayed_interrupt():
+                            result = repository.add_sku(
+                                product, sku.code, sku.formatted_code
+                            )
+                            repository.flush()
+                        summary.add_sku(sku.code, result)
 
-        try:
-            for sku in triangle.SkusInventory(fetcher, product.code):
-                with utils.delayed_interrupt():
-                    repository.add_sku(product, sku.code, sku.formatted_code)
-                    repository.flush()
-        except triangle.NoSuchProductException:
-            logger.debug(f"Product {product} no longer exists")
-        except triangle.UnknownProductErrorException:
-            logger.debug(f"Unknown error while getting product {product}")
+                    if num_skus > 0:
+                        summary.num_with_skus += 1
+                    else:
+                        summary.num_without_skus += 1
+                except triangle.NoSuchProductException:
+                    summary.num_missing_products += 1
+                    missing.append(f"{product.code} {product.name}")
+                except triangle.UnknownProductErrorException as e:
+                    summary.num_failed_products += 1
+                    failures.append(f"{product.code} {product.name}: {e}")
+
+                progress.on_product_done()
+        outcome = "completed"
+    except triangle.AccessDeniedException as e:
+        outcome = "stopped"
+        refusal = str(e)
+    except KeyboardInterrupt:
+        outcome = "interrupted"
+        raise
+    finally:
+        _print_problems(f"{len(missing)} product(s) no longer existing", missing)
+        _print_problems(
+            f"Failed to get the SKUs of {len(failures)} product(s)", failures
+        )
+        _print_summary(repository, summary, outcome)
+
+    if refusal is not None:
+        utils.fail(
+            f"{refusal}.  If using the curl fetch backend, try "
+            '"ct --fetch-backend chromium".'
+        )
 
 
 @cli.command(name="prices", short_help="fetch current product prices")

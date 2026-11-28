@@ -254,3 +254,102 @@ def test_upgrade(tmp_path: pathlib.Path):
     result = CliRunner().invoke(cli, ["upgrade", *args])
     assert "already up to date" in result.output
     assert CliRunner().invoke(cli, ["db", "tables", *args]).exit_code == 0
+
+
+def _database_with_products(directory: pathlib.Path, num_products: int) -> str:
+    path = _create_database(directory)
+    repository = storage.ProductRepository(path)
+    for i in range(1, num_products + 1):
+        repository.add_product(f"000000{i}P", f"Product {i}", False, "/p")
+    repository.commit()
+    return path
+
+
+def _fake_product_family(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[str], fetch.Response],
+):
+    monkeypatch.setattr(
+        triangle,
+        "request_product_family",
+        lambda f, product_code: respond(product_code),
+    )
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+
+
+def _skus_response(*codes: str) -> fetch.Response:
+    skus = [{"code": code, "formattedCode": code} for code in codes]
+    return fetch.Response(200, json.dumps({"skus": skus}))
+
+
+def test_skus_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    flaky_tries = 0
+
+    def respond(code: str) -> fetch.Response:
+        nonlocal flaky_tries
+        if code == "0000001P":
+            return _skus_response("0000001", "0000002")
+        if code == "0000002P":
+            return _skus_response()
+        if code == "0000003P":
+            return fetch.Response(404, "")
+        if code == "0000004P":
+            raise fetch.FetchError("timed out")
+        flaky_tries += 1
+        if flaky_tries == 1:
+            raise fetch.FetchError("reset")
+        return _skus_response("0000005")
+
+    _fake_product_family(monkeypatch, respond)
+    db_path = _database_with_products(tmp_path, 5)
+
+    result = CliRunner().invoke(cli, ["scrape", "skus", "--db-path", db_path])
+
+    assert result.exit_code == 0, result.output
+    assert "1 product(s) no longer existing:\n  0000003P Product 3\n" in result.output
+    assert "  0000004P Product 4: timed out\n" in result.output
+    for line in (
+        "Sent: 10",
+        "  without response: 6",
+        "  with an error status: 0",
+        "Processed: 5 of 5",
+        "  with SKUs: 2",
+        "  without SKUs: 1",
+        "  no longer existing: 1",
+        "  failed: 1",
+        "Distinct SKUs recorded: 3",
+        "  new: 3",
+        "SKUs: 3 (+3)",
+    ):
+        assert f"  {line}\n" in result.output
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_skus_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, interrupt: bool
+):
+    requested: list[str] = []
+
+    def respond(code: str) -> fetch.Response:
+        requested.append(code)
+        if code == "0000001P":
+            return _skus_response("0000001")
+        if interrupt:
+            raise KeyboardInterrupt
+        return fetch.Response(403, "Denied")
+
+    _fake_product_family(monkeypatch, respond)
+    db_path = _database_with_products(tmp_path, 9)
+
+    result = CliRunner().invoke(cli, ["scrape", "skus", "--db-path", db_path])
+
+    outcome = "interrupted" if interrupt else "stopped"
+    assert result.exit_code == (130 if interrupt else 1)
+    assert f"Summary: scrape {outcome}" in result.output
+    # Ten refusals: all the tries of two products.
+    assert len(requested) == (2 if interrupt else 11)
+    if not interrupt:
+        assert "10 requests in a row were refused" in result.output
+
+    repository = storage.ProductRepository(db_path)
+    assert [sku.code for sku in repository.skus] == ["0000001"]
