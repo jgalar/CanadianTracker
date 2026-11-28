@@ -13,6 +13,7 @@ performance, it does so in multiple steps implemented as the following commands:
 All functionality is available through the ``ct`` command:
 
 - ``ct init``: create an empty database
+- ``ct db``: show the contents of the database
 - ``ct scrape``: fetch products, SKUs and prices
 - ``ct price-history``: print the price history of a SKU
 - ``ct prune-samples``: prune redundant price samples
@@ -111,6 +112,21 @@ Once this is done, you can scrape the prices of the products in the inventory:
   $ poetry run ct scrape prices
 
 SKUs already having a price from today are skipped, see ``--older-than``.
+
+Inspecting the Database
+-----------------------
+
+``ct db`` shows the tables of the database, without modifying it:
+
+.. code-block:: console
+
+  $ poetry run ct db tables
+  $ poetry run ct db products
+  $ poetry run ct db samples --tail --limit 20
+
+The values are shown as stored.  100 rows are shown by default, see
+``--limit``, ``--offset`` and ``--tail``.  On a terminal, long values are
+truncated, unless ``--full`` is given.
 
 Fetch Backends
 --------------

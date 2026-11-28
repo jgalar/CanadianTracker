@@ -11,6 +11,10 @@ import rich.logging
 stderr = rich.console.Console(stderr=True)
 
 
+# Console for the results of a command, when formatted using Rich.
+stdout = rich.console.Console()
+
+
 def configure_logging(debug: bool, log_file: str | None):
     """Send the logs to `log_file` if given, to stderr otherwise.
 

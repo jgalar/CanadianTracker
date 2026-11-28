@@ -85,6 +85,21 @@ def _fail_database_not_found(
     fail(f'{error}.  Create one with "ct init", or select one with --db-path.')
 
 
+def _fail_invalid_revision(
+    error: storage.InvalidDatabaseRevisionException,
+) -> NoReturn:
+    fail(f"{error}\n\nMake sure the database is at the latest revision.")
+
+
+def get_database_reader(path: str) -> storage.DatabaseReader:
+    try:
+        return storage.DatabaseReader(path)
+    except storage.DatabaseNotFoundException as e:
+        _fail_database_not_found(e)
+    except storage.InvalidDatabaseRevisionException as e:
+        _fail_invalid_revision(e)
+
+
 def get_product_repository_from_sqlite_file_check_version(
     path: str,
 ) -> storage.ProductRepository:
@@ -93,7 +108,7 @@ def get_product_repository_from_sqlite_file_check_version(
     except storage.DatabaseNotFoundException as e:
         _fail_database_not_found(e)
     except storage.InvalidDatabaseRevisionException as e:
-        fail(f"{e}\n\nMake sure the database is at the latest revision.")
+        _fail_invalid_revision(e)
 
 
 def get_product_repository_from_sqlite_file_auto_upgrade(
