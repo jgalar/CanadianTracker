@@ -1,5 +1,6 @@
 import decimal
 import pathlib
+import sqlite3
 
 import pytest
 from typer.testing import CliRunner
@@ -62,12 +63,20 @@ def test_read_values_as_stored(db_path: str):
 
 
 def test_reader_does_not_modify(db_path: str):
-    before = pathlib.Path(db_path).read_bytes()
+    def dump() -> list[str]:
+        # The bytes of the file can change: the changes of the fixture get moved
+        # to it from the write-ahead log when its connection is closed.
+        connection = sqlite3.connect(db_path)
+        lines = list(connection.iterdump())
+        connection.close()
+        return lines
+
+    before = dump()
 
     result = CliRunner().invoke(cli, ["db", "products", "--db-path", db_path])
 
     assert result.exit_code == 0
-    assert pathlib.Path(db_path).read_bytes() == before
+    assert dump() == before
 
 
 @pytest.mark.parametrize(
