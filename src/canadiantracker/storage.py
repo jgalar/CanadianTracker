@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import sqlite3
+import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
@@ -564,6 +565,8 @@ class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
     ALEMBIC_REVISION = "a4f09b2d6c18"
+    # Seconds between the commits made by commit_periodically().
+    COMMIT_INTERVAL = 10.0
 
     def __init__(self, path: str):
         path = os.path.abspath(path)
@@ -585,7 +588,12 @@ class ProductRepository:
                 "database is missing the alembic_version table"
             )
 
-        self._session: orm.Session = orm.sessionmaker(bind=self._engine)()
+        # Keep the loaded objects usable after a commit, without querying each
+        # of them again.
+        self._session: orm.Session = orm.sessionmaker(
+            bind=self._engine, expire_on_commit=False
+        )()
+        self._last_commit = time.monotonic()
 
         revs: list[_AlembicRevision] = self._session.query(_AlembicRevision).all()
 
@@ -600,6 +608,12 @@ class ProductRepository:
 
     def commit(self):
         self._session.commit()
+        self._last_commit = time.monotonic()
+
+    def commit_periodically(self):
+        """Commit if the last commit is older than COMMIT_INTERVAL seconds."""
+        if time.monotonic() - self._last_commit >= self.COMMIT_INTERVAL:
+            self.commit()
 
     def __del__(self):
         if hasattr(self, "_session"):

@@ -137,6 +137,12 @@ The values are shown as stored.  100 rows are shown by default, see
 ``--limit``, ``--offset`` and ``--tail``.  On a terminal, long values are
 truncated, unless ``--full`` is given.
 
+Interrupted Scrapes
+-------------------
+
+The scrapes commit their changes every few seconds, and when they end, fail or
+are interrupted.
+
 Fetch Backends
 --------------
 

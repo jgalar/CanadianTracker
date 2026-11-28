@@ -13,9 +13,9 @@
   signature (the parameter must be named `page_number`) hangs the tests instead
   of failing them.  Patch `triangle.time.sleep` in tests.
 - `ProductRepository` only commits its session when asked to or in `__del__`.
-  The CLI commits when the command finishes.
+  The CLI commits when the command finishes, and the scrapes periodically.
 - Interrupting a flush rolls back the whole transaction.  Write to the database
-  within `utils.delayed_interrupt()`, and flush before leaving it.
+  within `utils.database_write()`, each block leaving it consistent.
 - A schema change needs a migration in
   `src/canadiantracker/migrations/versions/` and an update of
   `ProductRepository.ALEMBIC_REVISION`.

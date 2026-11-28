@@ -62,6 +62,18 @@ def delayed_interrupt() -> Iterator[None]:
             signal.raise_signal(signal.SIGINT)
 
 
+@contextlib.contextmanager
+def database_write(repository: storage.ProductRepository) -> Iterator[None]:
+    """Make the changes of the block, which must be consistent by themselves.
+
+    Ctrl-C is delayed until they are made.  They are committed along with the
+    previous ones from time to time, so that little is lost if the program dies."""
+    with delayed_interrupt():
+        yield
+        repository.flush()
+        repository.commit_periodically()
+
+
 def get_fetcher(context: typer.Context) -> fetch.Fetcher:
     """Create the fetcher selected on the command line.
 
@@ -128,8 +140,8 @@ def get_product_repository_from_sqlite_file_auto_upgrade(
     """Like get_product_repository_from_sqlite_file_check_version, but first
     upgrade the database as needed.
 
-    The changes are committed when the current command finishes, even if it
-    fails or is interrupted."""
+    The remaining changes are committed when the current command finishes, even if
+    it fails or is interrupted."""
     upgrade_database(path)
     repository = get_product_repository_from_sqlite_file_check_version(path)
 
