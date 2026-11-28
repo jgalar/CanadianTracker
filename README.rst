@@ -130,6 +130,10 @@ Once this is done, you can scrape the prices of the products in the inventory:
 SKUs already having a price from today are skipped, as well as those for which
 the retailer gave none today, see ``--older-than``.
 
+The SKUs whose price can't be obtained are reported at the end.  The scrape stops
+if the retailer keeps refusing the requests, or if its responses can't be
+understood.
+
 To only fetch the prices of some SKUs, whether recently checked or not, give
 their codes with ``--skus``, or the codes of their products with
 ``--products``:

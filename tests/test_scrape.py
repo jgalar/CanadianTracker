@@ -526,7 +526,7 @@ def test_prices_recently_checked(
     requested.clear()
     result = CliRunner().invoke(cli, args)
     assert requested == []
-    assert "Skipping 4 SKU(s) checked recently" in result.output
+    assert "Skipped as recently checked: 4\n" in result.output
 
     assert CliRunner().invoke(cli, [*args, "--older-than", "0"]).exit_code == 0
     assert requested[0] == codes
@@ -729,3 +729,131 @@ def test_prices_on_sale_and_unknown(
     assert samples == {"0000001": True, "0000002": False}
     # All of them got an answer.
     assert repository.skus_needing_price_scrape(1).count() == 0
+
+
+def _database_with_skus(directory: pathlib.Path, num_skus: int) -> str:
+    path = _database_with_products(directory, 1)
+    repository = storage.ProductRepository(path)
+    product = repository.products().one()
+    for i in range(1, num_skus + 1):
+        repository.add_sku(product, f"{i:07}", None)
+    repository.commit()
+    return path
+
+
+def _fake_prices(
+    monkeypatch: pytest.MonkeyPatch,
+    respond: Callable[[list[str]], fetch.Response],
+):
+    monkeypatch.setattr(
+        triangle, "request_price_availability", lambda f, codes: respond(codes)
+    )
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+
+
+def _prices_response(*skus: dict[str, object]) -> fetch.Response:
+    return fetch.Response(200, json.dumps({"skus": skus}))
+
+
+def _price(code: str, value: int = 1) -> dict[str, object]:
+    return {"code": code, "currentPrice": {"value": value}, "isOnSale": False}
+
+
+def test_prices_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    price = 10
+
+    def respond(codes: list[str]) -> fetch.Response:
+        # The second batch always fails.
+        if "0000051" in codes:
+            raise fetch.FetchError("timed out")
+
+        return _prices_response(
+            _price("0000001", price),
+            {"code": "0000002", "currentPrice": None},
+            # Lacks the price.
+            {"code": "0000003"},
+        )
+
+    _fake_prices(monkeypatch, respond)
+    db_path = _database_with_skus(tmp_path, 52)
+    args = ["scrape", "prices", "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    assert "Failed to get the price of 3 SKU(s):\n" in result.output
+    assert "  timed out: 0000051, 0000052\n" in result.output
+    assert "key `currentPrice`): 0000003\n" in result.output
+    for line in (
+        "Sent: 6",
+        "  without response: 5",
+        "Processed: 52 of 52",
+        "  without price: 48",
+        "  failed: 3",
+        "SKUs priced: 1",
+        "  first price: 1",
+        "Price samples: 1 (+1)",
+    ):
+        assert f"  {line}\n" in result.output
+
+    # Only the failed ones are tried again.
+    price = 8
+    result = CliRunner().invoke(cli, args)
+    assert "Skipped as recently checked: 49\n" in result.output
+
+    result = CliRunner().invoke(cli, [*args, "--older-than", "0"])
+    assert "    decreased: 1\n" in result.output
+
+
+@pytest.mark.parametrize(
+    "response, message, num_requests",
+    [
+        (fetch.Response(403, "Denied"), "10 requests in a row were refused", 10),
+        (fetch.Response(200, "not JSON"), "10 responses in a row had", 10),
+        (_prices_response({"code": "x"}), "10 responses in a row had", 10),
+    ],
+)
+def test_prices_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    response: fetch.Response,
+    message: str,
+    num_requests: int,
+):
+    requests = 0
+
+    def respond(codes: list[str]) -> fetch.Response:
+        nonlocal requests
+        requests += 1
+        return response
+
+    _fake_prices(monkeypatch, respond)
+    db_path = _database_with_skus(tmp_path, 600)
+
+    result = CliRunner().invoke(cli, ["scrape", "prices", "--db-path", db_path])
+
+    assert result.exit_code == 1
+    assert "Summary: scrape stopped" in result.output
+    assert message in result.output
+    assert requests == num_requests
+
+
+def test_prices_single_failure_in_refused_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    def respond(codes: list[str]) -> fetch.Response:
+        if len(codes) > 1:
+            return fetch.Response(400, "Bad request")
+        if codes == ["0000002"]:
+            return fetch.Response(500, "Error")
+        return _prices_response(_price(codes[0]))
+
+    _fake_prices(monkeypatch, respond)
+    db_path = _database_with_skus(tmp_path, 3)
+
+    result = CliRunner().invoke(cli, ["scrape", "prices", "--db-path", db_path])
+
+    assert result.exit_code == 0, result.output
+    assert "  got status code 500: 0000002\n" in result.output
+    repository = storage.ProductRepository(db_path)
+    assert sorted(s.sku.code for s in repository.samples) == ["0000001", "0000003"]

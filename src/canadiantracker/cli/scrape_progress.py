@@ -1,5 +1,6 @@
 """Show the progress of the `ct scrape` commands."""
 
+import decimal
 import logging
 import sys
 from collections.abc import Iterable
@@ -132,3 +133,21 @@ class SkusProgress(_ScrapeProgress):
 
     def on_product_done(self):
         self._progress.advance(self._task)
+
+
+class PricesProgress(_ScrapeProgress):
+    """Show the progress of a scrape of the prices of `num_skus` SKUs."""
+
+    def __init__(self, num_skus: int):
+        super().__init__()
+        self._task = self._progress.add_task("Fetching prices", total=num_skus)
+
+    def on_price(self, index: int, code: str, price: decimal.Decimal | None):
+        """Call for each SKU the retailer says something about, `index` counting
+        them from 1."""
+        text = "no price" if price is None else f"${price:.2f}"
+        self._progress.current_item = f"{code} {text}"
+        self._line(f"[{index}] {code} {text}")
+
+    def on_batch_done(self, num_skus: int):
+        self._progress.advance(self._task, num_skus)
