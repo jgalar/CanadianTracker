@@ -1,4 +1,4 @@
-"""Statistics about a scrape of the products, and their display."""
+"""Statistics about the scrapes of products and SKUs, and their display."""
 
 from __future__ import annotations
 
@@ -266,6 +266,96 @@ class ProductsSummary:
                 f"({counts_after.categories - before.categories:+})",
                 f"  Product categories: {counts_after.product_categories} "
                 f"({counts_after.product_categories - before.product_categories:+})",
+            ]
+
+        return lines
+
+
+@dataclasses.dataclass
+class SkusSummary:
+    """Statistics about a scrape of the SKUs."""
+
+    # Number of products to process.
+    num_products: int
+    # State of the database before the scrape.
+    counts_before: storage.DatabaseCounts | None = None
+    start_time: float = dataclasses.field(default_factory=time.monotonic)
+    requests: triangle.RequestStats = dataclasses.field(
+        default_factory=triangle.RequestStats
+    )
+
+    num_with_skus: int = 0
+    num_without_skus: int = 0
+    num_missing_products: int = 0
+    num_failed_products: int = 0
+
+    sku_codes: set[str] = dataclasses.field(default_factory=set)
+    num_new_skus: int = 0
+    num_known_skus: int = 0
+    num_moved_skus: int = 0
+
+    def add_sku(self, code: str, result: storage.SkuAddResult):
+        if result == storage.SkuAddResult.MOVED:
+            self.num_moved_skus += 1
+
+        # A SKU can be part of several products.
+        if code in self.sku_codes:
+            return
+
+        self.sku_codes.add(code)
+        if result == storage.SkuAddResult.NEW:
+            self.num_new_skus += 1
+        else:
+            self.num_known_skus += 1
+
+    def format(
+        self, outcome: str, counts_after: storage.DatabaseCounts | None
+    ) -> list[str]:
+        """Return the lines of the summary of a scrape which ended as described
+        by `outcome`."""
+        requests = self.requests
+        duration = time.monotonic() - self.start_time
+        num_processed = (
+            self.num_with_skus
+            + self.num_without_skus
+            + self.num_missing_products
+            + self.num_failed_products
+        )
+
+        lines = [
+            f"Summary: scrape {outcome} after {_format_duration(duration)}",
+            "",
+            "Requests:",
+            f"  Sent: {requests.num_requests}",
+            f"    without response: {requests.num_failed_requests}",
+            f"    with an error status: {requests.num_error_responses}",
+            f"  Data received: {_format_size(requests.num_bytes)}",
+            "",
+            "Products:",
+            f"  Processed: {num_processed} of {self.num_products}",
+            f"    with SKUs: {self.num_with_skus}",
+            f"    without SKUs: {self.num_without_skus}",
+            f"    no longer existing: {self.num_missing_products}",
+            f"    failed: {self.num_failed_products}",
+        ]
+        if duration > 0:
+            lines.append(f"  Processed per minute: {60 * num_processed / duration:.1f}")
+
+        lines += [
+            "",
+            "SKUs:",
+            f"  Distinct SKUs recorded: {len(self.sku_codes)}",
+            f"    new: {self.num_new_skus}",
+            f"    already known: {self.num_known_skus}",
+            f"  Moved to another product: {self.num_moved_skus}",
+        ]
+
+        before = self.counts_before
+        if before is not None and counts_after is not None:
+            lines += [
+                "",
+                "Database:",
+                f"  SKUs: {counts_after.skus} ({counts_after.skus - before.skus:+})",
             ]
 
         return lines
