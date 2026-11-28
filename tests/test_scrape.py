@@ -685,3 +685,47 @@ def test_unknown_selection(
 
     assert result.exit_code == 1
     assert message in result.output
+
+
+def test_prices_on_sale_and_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    db_path = _database_with_products(tmp_path, 1)
+    repository = storage.ProductRepository(db_path)
+    product = repository.products().one()
+    # Two batches: the second one only has a SKU unknown to the retailer.
+    codes = [f"{i:07}" for i in range(1, 52)]
+    for code in codes:
+        repository.add_sku(product, code, None)
+    repository.commit()
+    del repository
+    requests = 0
+
+    def respond(fetcher: object, sku_codes: list[str]) -> fetch.Response:
+        nonlocal requests
+        requests += 1
+        if sku_codes == codes[50:]:
+            error = "Atleast one of SKU/Product must be included."
+            return fetch.Response(404, json.dumps({"errors": [error]}))
+        skus = [
+            {
+                "code": code,
+                "currentPrice": {"value": 1},
+                "isOnSale": on_sale,
+                "priceValidUntil": None,
+            }
+            for code, on_sale in (("0000001", True), ("0000002", False))
+        ]
+        return fetch.Response(200, json.dumps({"skus": skus}))
+
+    monkeypatch.setattr(triangle, "request_price_availability", respond)
+
+    result = CliRunner().invoke(cli, ["scrape", "prices", "--db-path", db_path])
+
+    assert result.exit_code == 0, result.output
+    assert requests == 2
+    repository = storage.ProductRepository(db_path)
+    samples = {sample.sku.code: sample.in_promo for sample in repository.samples}
+    assert samples == {"0000001": True, "0000002": False}
+    # All of them got an answer.
+    assert repository.skus_needing_price_scrape(1).count() == 0
