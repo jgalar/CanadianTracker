@@ -21,7 +21,10 @@ def price_history(
     """
     repository = utils.get_product_repository_from_sqlite_file_check_version(db_path)
 
-    sku = repository.get_sku_by_formatted_code(sku_code)
+    # Some SKUs have no formatted code.
+    sku = repository.get_sku_by_formatted_code(sku_code) or repository.get_sku_by_code(
+        sku_code
+    )
     if sku is None:
         typer.echo(
             typer.style("Error: ", fg="red", bold=True)

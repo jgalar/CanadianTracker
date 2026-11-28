@@ -123,7 +123,7 @@ def format_product(response: tjson.ObjVal) -> list[str]:
         rows = [
             (
                 sku.at("code", tjson.StrVal).val,
-                sku.at("formattedCode", tjson.StrVal).val,
+                _opt_str(sku, "formattedCode") or "-",
                 _opt_str(sku, "name") or "",
             )
             for sku in skus.iter(tjson.ObjVal)

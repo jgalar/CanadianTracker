@@ -260,7 +260,7 @@ def _database_with_products(directory: pathlib.Path, num_products: int) -> str:
     path = _create_database(directory)
     repository = storage.ProductRepository(path)
     for i in range(1, num_products + 1):
-        repository.add_product(f"000000{i}P", f"Product {i}", False, "/p")
+        repository.add_product(f"{i:07}P", f"Product {i}", False, "/p")
     repository.commit()
     return path
 
@@ -353,3 +353,62 @@ def test_skus_stopped(
 
     repository = storage.ProductRepository(db_path)
     assert [sku.code for sku in repository.skus] == ["0000001"]
+
+
+def test_skus_without_formatted_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
+    formatted_code: str | None = None
+
+    def respond(code: str) -> fetch.Response:
+        sku = {"code": "1234567", "formattedCode": formatted_code}
+        return fetch.Response(200, json.dumps({"skus": [sku]}))
+
+    _fake_product_family(monkeypatch, respond)
+    db_path = _database_with_products(tmp_path, 1)
+    args = ["scrape", "skus", "--db-path", db_path, "--products", "0000001P"]
+
+    assert CliRunner().invoke(cli, args).exit_code == 0
+    repository = storage.ProductRepository(db_path)
+    assert [(s.code, s.formatted_code) for s in repository.skus] == [("1234567", None)]
+    del repository
+
+    result = CliRunner().invoke(cli, ["price-history", "1234567", "--db-path", db_path])
+    assert result.output == "[]\n"
+
+    # Filled in once given.
+    formatted_code = "123-4567-0"
+    assert CliRunner().invoke(cli, args).exit_code == 0
+    repository = storage.ProductRepository(db_path)
+    assert [s.formatted_code for s in repository.skus] == ["123-4567-0"]
+
+
+@pytest.mark.parametrize("all_bad", [False, True])
+def test_skus_unexpected_response(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, all_bad: bool
+):
+    def respond(code: str) -> fetch.Response:
+        if code == "0000001P":
+            # The first SKU is fine, but not the second.
+            skus = [{"code": "0000001"}, {}]
+            return fetch.Response(200, json.dumps({"skus": skus}))
+        if all_bad:
+            return fetch.Response(200, "not JSON")
+        return _skus_response("0000002")
+
+    _fake_product_family(monkeypatch, respond)
+    db_path = _database_with_products(tmp_path, 12 if all_bad else 2)
+
+    result = CliRunner().invoke(cli, ["scrape", "skus", "--db-path", db_path])
+
+    assert "0000001P Product 1: unexpected response format" in result.output
+    repository = storage.ProductRepository(db_path)
+    if all_bad:
+        assert result.exit_code == 1
+        assert "Processed: 9 of 12" in result.output
+        assert "10 products in a row" in result.output
+        assert list(repository.skus) == []
+    else:
+        assert result.exit_code == 0
+        assert "  failed: 1\n" in result.output
+        assert [s.code for s in repository.skus] == ["0000002"]

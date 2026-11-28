@@ -297,7 +297,7 @@ class Product:
 class Sku:
     """A SKU returned by the Triangle API."""
 
-    def __init__(self, code: str, formatted_code: str):
+    def __init__(self, code: str, formatted_code: str | None):
         self._code = code
         self._formatted_code = formatted_code
 
@@ -306,7 +306,9 @@ class Sku:
         return self._code
 
     @property
-    def formatted_code(self) -> str:
+    def formatted_code(self) -> str | None:
+        """The code in its printed form, which the retailer doesn't always
+        give."""
         return self._formatted_code
 
     def __repr__(self):
@@ -763,8 +765,27 @@ class UnknownProductErrorException(RuntimeError):
     pass
 
 
-class AccessDeniedException(RuntimeError):
+class UnexpectedResponseException(UnknownProductErrorException):
+    """Raised when the response about a product doesn't have the expected
+    format."""
+
+    pass
+
+
+class ScrapeAbortedException(RuntimeError):
+    """Raised when going on with a scrape is pointless."""
+
+    pass
+
+
+class AccessDeniedException(ScrapeAbortedException):
     """Raised when the retailer keeps refusing requests."""
+
+    pass
+
+
+class UnexpectedFormatException(ScrapeAbortedException):
+    """Raised when the responses keep having an unexpected format."""
 
     pass
 
@@ -774,6 +795,9 @@ _PRODUCT_TRIES = 5
 _PRODUCT_RETRY_DELAY = 5
 # Number of requests refused in a row (HTTP 403) after which to give up.
 _MAX_CONSECUTIVE_REFUSALS = 10
+# Number of products in a row with an unexpected response after which to give up,
+# the format having likely changed.
+_MAX_CONSECUTIVE_UNEXPECTED = 10
 
 
 @dataclasses.dataclass
@@ -786,6 +810,8 @@ class RequestStats:
     num_error_responses: int = 0
     # Latest responses in a row refusing the request.
     num_consecutive_refusals: int = 0
+    # Latest products in a row whose response had an unexpected format.
+    num_consecutive_unexpected: int = 0
     # Size of the bodies of the responses, encoded in UTF-8.
     num_bytes: int = 0
 
@@ -797,28 +823,58 @@ class SkusInventory(Iterable):
         self, fetcher: Fetcher, product_code: str, stats: RequestStats | None = None
     ):
         """If `stats` is given, keep it up to date.  Share it between the
-        products of a scrape, to notice when all requests get refused."""
+        products of a scrape, to notice when all of them fail the same way."""
         self._fetcher = fetcher
         self._product_code = product_code
         self._stats = stats if stats is not None else RequestStats()
 
     def __iter__(self) -> Iterator[Sku]:
         """Raise NoSuchProductException if the product doesn't exist,
-        UnknownProductErrorException if it can't be fetched after a few tries, and
-        AccessDeniedException if too many requests in a row were refused."""
+        UnknownProductErrorException if it can't be fetched after a few tries
+        (UnexpectedResponseException if the response can't be understood), and
+        ScrapeAbortedException if too many requests or products in a row failed
+        in a way suggesting that all will."""
         response = self._request()
 
+        try:
+            # Get them all before yielding any, to not return only some.
+            skus = self._parse(response)
+        except (KeyError, TypeError, ValueError) as e:
+            self._stats.num_consecutive_unexpected += 1
+            reason = f"unexpected response format ({e})"
+            logger.warning(f"Product {self._product_code}: {reason}")
+
+            if self._stats.num_consecutive_unexpected >= _MAX_CONSECUTIVE_UNEXPECTED:
+                raise UnexpectedFormatException(
+                    f"{self._stats.num_consecutive_unexpected} products in a row had "
+                    f"a response with an unexpected format, the latest: {e}"
+                ) from e
+
+            raise UnexpectedResponseException(reason) from e
+
+        self._stats.num_consecutive_unexpected = 0
+        yield from skus
+
+    @staticmethod
+    def _parse(response: Response) -> list[Sku]:
+        """Return the SKUs given by the description of a product."""
         # Some stale products didn't have a skus list in the response.  The
         # CT website was broken for those, so we just ignore them.
         skus = response.json().opt_at("skus", tjson.ArrayVal)
         if skus is None:
-            return
+            return []
 
+        result: list[Sku] = []
         for sku in skus.iter(tjson.ObjVal):
-            yield Sku(
-                sku.at("code", tjson.StrVal).val,
-                sku.at("formattedCode", tjson.StrVal).val,
+            formatted_code = sku.opt_at("formattedCode", tjson.StrVal)
+            result.append(
+                Sku(
+                    sku.at("code", tjson.StrVal).val,
+                    None if formatted_code is None else formatted_code.val,
+                )
             )
+
+        return result
 
     def _request(self) -> Response:
         """Request the description of the product until it succeeds, a few times

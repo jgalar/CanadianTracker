@@ -5,7 +5,7 @@ export interface Product {
 
 export interface Sku {
   code: string;
-  formatted_code: string;
+  formatted_code: string | null;
 }
 
 export interface PriceSample {
@@ -27,7 +27,7 @@ export interface SearchResult {
   product_name: string;
   product_code: string;
   sku_code: string;
-  sku_formatted_code: string;
+  sku_formatted_code: string | null;
   stats: PriceStats;
 }
 
