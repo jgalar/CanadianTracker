@@ -4,6 +4,7 @@ import decimal
 import os
 import os.path
 import sqlite3
+from collections.abc import Callable
 
 import alembic.command
 import alembic.config
@@ -18,7 +19,7 @@ from canadiantracker import storage
 @pytest.fixture
 def repository(tmp_path: str) -> storage.ProductRepository:
     sqlite_db_path = os.path.join(tmp_path, "inventory.db")
-    storage.upgrade_database(sqlite_db_path)
+    storage.create_database(sqlite_db_path)
 
     return storage.ProductRepository(sqlite_db_path)
 
@@ -144,8 +145,8 @@ def test_failed_initialization_leaves_no_file(
     path = os.path.join(tmp_path, "inventory.db")
     monkeypatch.setattr(storage.ProductRepository, "ALEMBIC_REVISION", "bogus")
 
-    with pytest.raises(storage.DatabaseUpgradeException):
-        storage.upgrade_database(path)
+    with pytest.raises(storage.DatabaseCreationException):
+        storage.create_database(path)
 
     assert not os.path.exists(path)
 
@@ -309,3 +310,39 @@ def test_add_product_category(repository: storage.ProductRepository):
     assert repository.add_product_category(product, "A")
     assert sorted(link.category.id for link in product.category_links) == ["A", "B"]
     assert repository.counts().product_categories == 2
+
+
+@pytest.mark.parametrize(
+    "open_database", [storage.upgrade_database, storage.ProductRepository]
+)
+def test_missing_database_is_not_created(
+    tmp_path: str, open_database: Callable[[str], object]
+):
+    path = os.path.join(tmp_path, "inventory.db")
+
+    with pytest.raises(storage.DatabaseNotFoundException):
+        open_database(path)
+
+    assert not os.path.exists(path)
+
+
+def test_empty_file_is_not_upgraded(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    open(path, "w").close()
+
+    with pytest.raises(storage.DatabaseUpgradeException, match="no alembic revision"):
+        storage.upgrade_database(path)
+
+    assert os.path.getsize(path) == 0
+
+
+def test_create_database_keeps_existing_file(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    with open(path, "w") as f:
+        f.write("precious")
+
+    with pytest.raises(storage.DatabaseCreationException, match="already exists"):
+        storage.create_database(path)
+
+    with open(path) as f:
+        assert f.read() == "precious"

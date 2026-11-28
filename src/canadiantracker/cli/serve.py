@@ -10,7 +10,7 @@ from canadiantracker.cli import utils
 
 
 def serve(
-    db_path: utils.DbPathOption,
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     host: Annotated[str, typer.Option(help="HTTP server listen interface")] = (
         "127.0.0.1"
     ),
@@ -22,6 +22,9 @@ def serve(
     """
     Serve the web UI and REST API on an HTTP server
     """
+    # Report a missing or outdated database now, not on the first request.
+    utils.get_product_repository_from_sqlite_file_check_version(db_path)
+
     with tempfile.NamedTemporaryFile(
         prefix="ct-serve-", suffix=".env", mode="w"
     ) as env_file:

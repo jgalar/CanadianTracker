@@ -12,6 +12,12 @@ from canadiantracker import fetch, storage, triangle
 from canadiantracker.cli import cli
 
 
+def _create_database(directory: pathlib.Path) -> str:
+    path = str(directory / "inventory.db")
+    storage.create_database(path)
+    return path
+
+
 def _fake_inventory(
     monkeypatch: pytest.MonkeyPatch,
     products: Callable[[], Iterator[triangle.Product]],
@@ -45,7 +51,7 @@ def test_failed_products_summary(
             raise KeyboardInterrupt
 
     _fake_inventory(monkeypatch, inventory)
-    db_path = str(tmp_path / "inventory.db")
+    db_path = _create_database(tmp_path)
     result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
 
     assert result.exit_code == (130 if interrupt else 0)
@@ -74,7 +80,7 @@ def test_products_stats(
             raise KeyboardInterrupt
 
     _fake_inventory(monkeypatch, inventory)
-    db_path = str(tmp_path / "inventory.db")
+    db_path = _create_database(tmp_path)
     args = ["scrape", "products", "--db-path", db_path]
     outcome = "interrupted" if interrupt else "completed"
 
@@ -134,7 +140,7 @@ def test_products_categories(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.
         "request_category_products",
         lambda f, category_id, page_number: fetch.Response(200, json.dumps(listing)),
     )
-    db_path = str(tmp_path / "inventory.db")
+    db_path = _create_database(tmp_path)
     args = ["scrape", "products", "--db-path", db_path]
 
     output = CliRunner().invoke(cli, args).output
@@ -170,7 +176,7 @@ def test_products_interrupt_while_writing(
             signal.raise_signal(signal.SIGINT)
 
     _fake_inventory(monkeypatch, inventory)
-    db_path = str(tmp_path / "inventory.db")
+    db_path = _create_database(tmp_path)
     sqlalchemy.event.listen(sqlalchemy.Engine, "before_cursor_execute", interrupt)
     try:
         result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
@@ -180,3 +186,43 @@ def test_products_interrupt_while_writing(
     assert result.exit_code == 130
     repository = storage.ProductRepository(db_path)
     assert sorted(p.code for p in repository.products()) == ["1234567P", "7654321P"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["scrape", "products"],
+        ["scrape", "skus"],
+        ["scrape", "prices"],
+        ["prune-samples"],
+        ["price-history", "1234567"],
+        ["serve"],
+    ],
+)
+def test_missing_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, command: list[str]
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CT_DB_PATH", raising=False)
+
+    result = CliRunner().invoke(cli, command)
+
+    assert result.exit_code == 1
+    assert "No database at" in result.output
+    assert not list(tmp_path.iterdir())
+
+
+def test_init(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CT_DB_PATH", raising=False)
+
+    assert CliRunner().invoke(cli, ["init"]).exit_code == 0
+    assert storage.ProductRepository("inventory.sqlite").counts().products == 0
+
+    result = CliRunner().invoke(cli, ["init"])
+    assert result.exit_code == 1
+    assert "already exists" in result.output
+
+    result = CliRunner().invoke(cli, ["init"], env={"CT_DB_PATH": "other.sqlite"})
+    assert result.exit_code == 0
+    assert (tmp_path / "other.sqlite").is_file()

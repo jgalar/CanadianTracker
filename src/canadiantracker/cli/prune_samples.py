@@ -7,7 +7,10 @@ from canadiantracker import storage
 from canadiantracker.cli import utils
 
 
-def prune_samples(context: typer.Context, db_path: utils.DbPathOption):
+def prune_samples(
+    context: typer.Context,
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
+):
     """
     Delete the samples that don't correspond to a price change.
     """

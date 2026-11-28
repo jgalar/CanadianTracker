@@ -9,8 +9,8 @@ from canadiantracker.cli import utils
 
 
 def price_history(
-    db_path: utils.DbPathOption,
     sku_code: Annotated[str, typer.Argument(metavar="SKU_CODE")],
+    db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     format: Annotated[
         Literal["plot", "json"],
         typer.Option(case_sensitive=False, help="Query output format"),

@@ -17,6 +17,9 @@ def configure_logging(debug: bool, log_file: str | None):
     They are formatted using Rich only on a terminal: elsewhere, keep one line
     per message, without wrapping."""
     level = logging.DEBUG if debug else logging.INFO
+    if not debug:
+        # The database upgrades log the migrations in a more concise way.
+        logging.getLogger("alembic").setLevel(logging.WARNING)
 
     if log_file is None and stderr.is_terminal:
         logging.basicConfig(

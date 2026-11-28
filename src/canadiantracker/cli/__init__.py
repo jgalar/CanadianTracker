@@ -10,6 +10,7 @@ from canadiantracker import fetch
 from canadiantracker.cli import (
     api,
     console,
+    init,
     price_history,
     prune_samples,
     scrape,
@@ -76,6 +77,7 @@ def main(
 
 cli.add_typer(api.cli, name="api", short_help="explore the retailer's API")
 cli.add_typer(scrape.cli, name="scrape", short_help="fetch data from the retailer")
+cli.command(name="init", short_help="create an empty database")(init.init)
 cli.command(name="price-history", short_help="print price history for a SKU")(
     price_history.price_history
 )
