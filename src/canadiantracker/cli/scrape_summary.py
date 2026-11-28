@@ -186,7 +186,9 @@ class ProductsSummary:
             f"Summary: scrape {outcome} after {_format_duration(duration)}",
             "",
             "Listing:",
-            f"  Categories selected: {listing.num_categories}",
+            f"  Categories skipped as recently listed: "
+            f"{listing.num_skipped_categories}",
+            f"  Categories to list: {listing.num_categories}",
             f"    pages counted: {listing.num_categories_counted}",
             f"    fully listed: {listing.num_categories_listed}",
             f"    without products: {listing.num_empty_categories}",

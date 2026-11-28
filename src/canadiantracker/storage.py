@@ -365,6 +365,8 @@ class _StorageCategory(_Base):
     url: Mapped[str | None]
     first_seen: Mapped[datetime.datetime]
     last_seen: Mapped[datetime.datetime]
+    # Last time all the pages of its products were obtained, complete.
+    last_listed: Mapped[datetime.datetime | None]
 
     parent: Mapped[_StorageCategory | None] = relationship(remote_side=[index])
 
@@ -579,7 +581,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "d4a7e19b6c35"
+    ALEMBIC_REVISION = "e92b6f4c1a57"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
 
@@ -930,6 +932,22 @@ class ProductRepository:
             )
         )
         return True
+
+    def recently_listed_category_ids(self, num_days: int) -> set[str]:
+        """Return the IDs of the categories listed in the last `num_days`
+        calendar days, today included, none if it is 0."""
+        if num_days == 0:
+            return set()
+
+        recent = self.categories.filter(
+            _StorageCategory.last_listed >= _start_of_recent(num_days)
+        )
+        return {category.id for category in recent}
+
+    def mark_category_listed(self, category_id: str):
+        """Record that the products of a known category were just listed."""
+        category = self.categories.filter_by(id=category_id).one()
+        category.last_listed = datetime.datetime.now()
 
     def delete_sample(self, sample: _StorageProductSample):
         self._session.delete(sample)

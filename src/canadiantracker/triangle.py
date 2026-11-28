@@ -5,7 +5,7 @@ import decimal
 import logging
 import re
 import time
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from typing import Callable, Generator, Optional, Tuple
 
 from canadiantracker import tjson
@@ -432,6 +432,8 @@ class ListingStats:
     # Categories to list, those whose pages were counted, and those listed
     # entirely.
     num_categories: int = 0
+    # Selected categories left out, being in `skipped_category_ids`.
+    num_skipped_categories: int = 0
     num_categories_counted: int = 0
     num_categories_listed: int = 0
     # Categories without products, and those whose number of pages changed while
@@ -481,6 +483,8 @@ class ProductInventory(Iterable):
         on_page_count: Callable[[str, int, int, int], None] | None = None,
         on_categories: Callable[[list[tuple[str, int]]], None] | None = None,
         stats: ListingStats | None = None,
+        skipped_category_ids: Collection[str] = (),
+        on_category_listed: Callable[[str], None] | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -507,6 +511,13 @@ class ProductInventory(Iterable):
         with the full name of the category, the page number, the number of pages
         and the number of products obtained.
 
+        The categories whose ID is in `skipped_category_ids` are not scraped, even
+        if selected.
+
+        `on_category_listed` is called with the ID of a category once all its
+        products have been yielded, if none of its pages was left out or
+        incomplete.
+
         If `stats` is given, keep it up to date."""
         self._stats = stats if stats is not None else ListingStats()
         self._fetcher = fetcher
@@ -516,6 +527,8 @@ class ProductInventory(Iterable):
         self._on_categories = on_categories
         self._dev_max_pages_per_category = dev_max_pages_per_category
         self._dev_max_categories = dev_max_categories
+        self._skipped_category_ids = skipped_category_ids
+        self._on_category_listed = on_category_listed
         # The Triangle product listing API seems to have an internal limit
         # that prevents listing more than ~10,000 items. To work around this,
         # we list products by category.
@@ -621,6 +634,13 @@ class ProductInventory(Iterable):
             for cat, level in self._categories.iter_preorder()
             if self._is_selected(cat, level)
         ]
+        num_selected = len(categories)
+        categories = [
+            (cat, level)
+            for cat, level in categories
+            if cat.id not in self._skipped_category_ids
+        ]
+        self._stats.num_skipped_categories = num_selected - len(categories)
         if self._dev_max_categories != 0:
             categories = categories[: self._dev_max_categories]
 
@@ -654,6 +674,7 @@ class ProductInventory(Iterable):
             counted_num_pages = num_pages
             num_category_products = 0
             page = 1
+            complete = True
 
             # Attempts at getting the current page, and the most complete
             # response among them.
@@ -705,6 +726,7 @@ class ProductInventory(Iterable):
                         continue
 
                     self._stats.num_incomplete_pages += 1
+                    complete = False
                     if self._on_incomplete_page is not None:
                         self._on_incomplete_page(
                             cat.full_name, page, num_pages, num_products
@@ -742,6 +764,7 @@ class ProductInventory(Iterable):
                     self._dev_max_pages_per_category != 0
                     and self._dev_max_pages_per_category == page
                 ):
+                    complete = complete and page >= num_pages
                     break
 
                 page = page + 1
@@ -751,6 +774,9 @@ class ProductInventory(Iterable):
                 self._stats.num_empty_categories += 1
             if num_pages != counted_num_pages:
                 self._stats.num_resized_categories += 1
+
+            if complete and self._on_category_listed is not None:
+                self._on_category_listed(cat.id)
 
 
 class NoSuchProductException(RuntimeError):

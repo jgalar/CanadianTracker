@@ -80,6 +80,15 @@ def scrape_products(
             'or "all" (the default)',
         ),
     ] = None,
+    older_than: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            metavar="DAYS",
+            help="Skip categories completely listed in the last DAYS calendar "
+            "days, today included (0: skip none)",
+        ),
+    ] = 0,
     dev_max_categories: Annotated[
         int,
         typer.Option(
@@ -116,6 +125,10 @@ def scrape_products(
 
     Example: DC0000001 'DC0000001/**' selects a category and all those under it.
 
+    To resume a scrape which didn't finish, use --older-than 1 to skip the
+    categories already listed today.  Listings vary from one time to the next, so
+    listing a category again can find more products.
+
     For products having a single SKU, also record that SKU and its price.
 
     The category tree is recorded, as well as the categories in whose listings
@@ -138,6 +151,11 @@ def scrape_products(
     incomplete_pages: list[str] = []
     summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
     progress = scrape_progress.ProductsProgress()
+
+    def mark_listed(category_id: str):
+        with utils.database_write(repository):
+            repository.mark_category_listed(category_id)
+
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(context),
@@ -149,6 +167,8 @@ def scrape_products(
             on_page=progress.on_page,
             category_selectors=categories or None,
             stats=summary.listing,
+            skipped_category_ids=repository.recently_listed_category_ids(older_than),
+            on_category_listed=mark_listed,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
                     f"category {name}, page {page}/{num_pages}: "

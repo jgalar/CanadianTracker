@@ -103,6 +103,11 @@ A category selected several times is only listed once.
 The first page of each selected category is requested before listing the
 products, to count the pages and show the progress of the scrape.
 
+``--older-than`` skips the categories completely listed recently, none by
+default.  For example, ``--older-than 1`` resumes a scrape which didn't finish
+today.  Listings vary from one time to the next, so listing a category again can
+find more products.
+
 The retailer's API sometimes returns a page lacking products.  Such a page is
 requested again a few times, and reported at the end of the run if still
 incomplete.  The last page of a category is not checked.
