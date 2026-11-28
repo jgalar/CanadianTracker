@@ -274,12 +274,22 @@ def scrape_skus(
             help="Comma-separated list of product codes to scrape SKUs for",
         ),
     ] = None,
+    older_than: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            metavar="DAYS",
+            help="Skip products whose SKUs were checked in the last DAYS calendar "
+            "days, today included (0: skip none)",
+        ),
+    ] = 7,
 ):
     """
     Fetch product SKUs.
 
-    Single-SKU products whose SKU is already known are skipped, unless selected
-    with --products.
+    Single-SKU products whose SKU is already known are skipped, as well as
+    products checked recently (see --older-than).  The products selected with
+    --products are all processed.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the products
     processed.
@@ -296,15 +306,20 @@ def scrape_skus(
     if products is not None:
         products_list = products.split(",")
 
+    num_skipped = 0
     if products_list is None:
-        products_query = repository.products_needing_sku_scrape()
+        products_query = repository.products_needing_sku_scrape(older_than)
+        count = products_query.count()
+        num_skipped = repository.products_needing_sku_scrape().count() - count
     else:
         products_query = repository.products(codes=products_list)
+        count = products_query.count()
 
-    count = products_query.count()
     fetcher = utils.get_fetcher(context)
     summary = scrape_summary.SkusSummary(
-        num_products=count, counts_before=repository.counts()
+        num_products=count,
+        num_skipped=num_skipped,
+        counts_before=repository.counts(),
     )
     progress = scrape_progress.SkusProgress(count)
     missing: list[str] = []
@@ -329,11 +344,16 @@ def scrape_skus(
                             )
                             summary.add_sku(sku.code, result)
 
+                        repository.mark_skus_checked(product)
+
                     if skus:
                         summary.num_with_skus += 1
                     else:
                         summary.num_without_skus += 1
                 except triangle.NoSuchProductException:
+                    with utils.database_write(repository):
+                        repository.mark_skus_checked(product)
+
                     summary.num_missing_products += 1
                     missing.append(f"{product.code} {product.name}")
                 except triangle.UnknownProductErrorException as e:

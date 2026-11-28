@@ -277,6 +277,8 @@ class SkusSummary:
 
     # Number of products to process.
     num_products: int
+    # Number of products left out for having been checked recently.
+    num_skipped: int = 0
     # State of the database before the scrape.
     counts_before: storage.DatabaseCounts | None = None
     start_time: float = dataclasses.field(default_factory=time.monotonic)
@@ -332,6 +334,7 @@ class SkusSummary:
             f"  Data received: {_format_size(requests.num_bytes)}",
             "",
             "Products:",
+            f"  Skipped as recently checked: {self.num_skipped}",
             f"  Processed: {num_processed} of {self.num_products}",
             f"    with SKUs: {self.num_with_skus}",
             f"    without SKUs: {self.num_without_skus}",

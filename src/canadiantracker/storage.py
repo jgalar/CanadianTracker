@@ -167,6 +167,9 @@ class _StorageProduct(_Base):
     url: Mapped[str | None]
     # None if not known
     is_multi_sku: Mapped[bool | None]
+    # Last time the retailer told which SKUs the product has, if any, or that it
+    # doesn't exist.
+    skus_checked: Mapped[datetime.datetime | None]
 
     skus: Mapped[list[_StorageSku]] = relationship(back_populates="product")
     category_links: Mapped[list[_StorageProductCategory]] = relationship(
@@ -561,10 +564,18 @@ def upgrade_database(path: str) -> bool:
         raise DatabaseUpgradeException(str(e)) from e
 
 
+def _start_of_recent(num_days: int) -> datetime.datetime:
+    """Return the start of the last `num_days` calendar days, today included."""
+    # Count whole days, so that running at about the same time every day with a
+    # value of 1 doesn't skip what was done slightly less than 24 hours earlier.
+    first_day = datetime.date.today() - datetime.timedelta(days=num_days - 1)
+    return datetime.datetime.combine(first_day, datetime.time.min)
+
+
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "a4f09b2d6c18"
+    ALEMBIC_REVISION = "c81f3a5e92d4"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
 
@@ -667,15 +678,33 @@ class ProductRepository:
             product_categories=self._session.query(_StorageProductCategory).count(),
         )
 
-    def products_needing_sku_scrape(self) -> orm.Query[_StorageProduct]:
+    def products_needing_sku_scrape(
+        self, older_than: int = 0
+    ) -> orm.Query[_StorageProduct]:
         """Products whose SKUs are not known to be all present: all of them,
-        except single-SKU products that have a SKU."""
-        return self.products().filter(
+        except single-SKU products that have a SKU.
+
+        Unless `older_than` is 0, leave out those whose SKUs were checked in the
+        last `older_than` calendar days, today included."""
+        query = self.products().filter(
             sqlalchemy.or_(
                 _StorageProduct.is_multi_sku.is_not(False),
                 ~_StorageProduct.skus.any(),
             )
         )
+        if older_than == 0:
+            return query
+
+        return query.filter(
+            sqlalchemy.or_(
+                _StorageProduct.skus_checked.is_(None),
+                _StorageProduct.skus_checked < _start_of_recent(older_than),
+            )
+        )
+
+    def mark_skus_checked(self, product: _StorageProduct):
+        """Record that the SKUs of `product` were just checked."""
+        product.skus_checked = datetime.datetime.now()
 
     def skus_needing_price_scrape(self, older_than: int) -> orm.Query[_StorageSku]:
         """SKUs without a price sample from the last `older_than` calendar days,
@@ -683,11 +712,7 @@ class ProductRepository:
         if older_than == 0:
             return self.skus
 
-        # Count whole days, so that running at about the same time every day
-        # with a value of 1 doesn't skip SKUs priced slightly less than 24 hours
-        # earlier.
-        first_day = datetime.date.today() - datetime.timedelta(days=older_than - 1)
-        cutoff = datetime.datetime.combine(first_day, datetime.time.min)
+        cutoff = _start_of_recent(older_than)
         return self.skus.filter(
             ~_StorageSku.samples.any(_StorageProductSample.sample_time >= cutoff)
         )
