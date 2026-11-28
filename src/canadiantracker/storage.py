@@ -535,8 +535,10 @@ def _log_migration(step: alembic.runtime.migration.MigrationInfo, **_: object):
     logger.info("Applied migration %s: %s", revision.revision, revision.doc)
 
 
-def upgrade_database(path: str):
+def upgrade_database(path: str) -> bool:
     """Bring the existing database at `path` to the expected revision.
+
+    Return False if it was already at that revision.
 
     All migrations are applied in a single transaction: on failure, raise
     DatabaseUpgradeException and leave the database as it was.  Raise
@@ -546,9 +548,12 @@ def upgrade_database(path: str):
         raise DatabaseNotFoundException(path)
 
     try:
-        if not _is_up_to_date(path):
-            logger.info("Upgrading database %s", path)
-            _migrate(path, _log_migration)
+        if _is_up_to_date(path):
+            return False
+
+        logger.info("Upgrading database %s", path)
+        _migrate(path, _log_migration)
+        return True
     except DatabaseUpgradeException:
         raise
     except Exception as e:

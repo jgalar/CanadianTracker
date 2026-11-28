@@ -4,7 +4,10 @@ import pathlib
 import signal
 from collections.abc import Callable, Iterator
 
+import alembic.command
+import alembic.config
 import pytest
+import sqlalchemy
 import sqlalchemy.event
 from typer.testing import CliRunner
 
@@ -196,6 +199,7 @@ def test_products_interrupt_while_writing(
         ["scrape", "prices"],
         ["prune-samples"],
         ["price-history", "1234567"],
+        ["upgrade"],
         ["serve"],
     ],
 )
@@ -226,3 +230,27 @@ def test_init(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     result = CliRunner().invoke(cli, ["init"], env={"CT_DB_PATH": "other.sqlite"})
     assert result.exit_code == 0
     assert (tmp_path / "other.sqlite").is_file()
+
+
+def test_upgrade(tmp_path: pathlib.Path):
+    path = str(tmp_path / "inventory.db")
+    config = alembic.config.Config()
+    config.set_main_option("script_location", "canadiantracker:migrations")
+    engine = sqlalchemy.create_engine(f"sqlite:///{path}")
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        alembic.command.upgrade(config, "c3a9d5e17f42")
+    engine.dispose()
+    args = ["--db-path", path]
+
+    result = CliRunner().invoke(cli, ["db", "tables", *args])
+    assert result.exit_code == 1
+    assert "ct upgrade" in result.output
+
+    result = CliRunner().invoke(cli, ["upgrade", *args])
+    assert result.exit_code == 0, result.output
+    assert "Upgraded database" in result.output
+
+    result = CliRunner().invoke(cli, ["upgrade", *args])
+    assert "already up to date" in result.output
+    assert CliRunner().invoke(cli, ["db", "tables", *args]).exit_code == 0
