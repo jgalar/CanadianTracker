@@ -33,7 +33,6 @@ class _Group(typer.core.TyperGroup):
 cli = typer.Typer(
     cls=_Group,
     no_args_is_help=True,
-    add_completion=False,
     rich_markup_mode=None,
     pretty_exceptions_enable=False,
 )
