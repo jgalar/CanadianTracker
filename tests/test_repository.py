@@ -192,14 +192,17 @@ def test_discard_equal_samples(
     assert product
     repository.add_sku(product, "1234567", "123-4567-8")
 
-    for index, price in enumerate(prices):
-        # Use the payload to identify the samples.
+    # The time of each sample, to identify them.
+    times: list[datetime.datetime] = []
+    for price in prices:
         repository.add_product_price_sample(
-            "1234567", decimal.Decimal(price), False, str(index), discard_equal=True
+            "1234567", decimal.Decimal(price), False, discard_equal=True
         )
+        repository.flush()
+        times.append(max(s.sample_time for s in repository.samples))
 
     samples = sorted(repository.samples, key=lambda s: s.sample_time)
-    assert [s.raw_payload for s in samples] == [str(i) for i in kept]
+    assert [s.sample_time for s in samples] == [times[i] for i in kept]
 
 
 def test_multi_sku_flag(repository: storage.ProductRepository):
@@ -265,7 +268,7 @@ def test_skus_needing_price_scrape(
             continue
 
         repository.add_product_price_sample(
-            code, decimal.Decimal(1), False, "", discard_equal=False
+            code, decimal.Decimal(1), False, discard_equal=False
         )
         sku = repository.get_sku_by_code(code)
         assert sku
@@ -364,9 +367,7 @@ def test_upgrade_sample_sku_index(tmp_path: str):
     storage.upgrade_database(path)
 
     repository = storage.ProductRepository(path)
-    repository.add_product_price_sample(
-        "1234567", decimal.Decimal("2"), False, "{}", False
-    )
+    repository.add_product_price_sample("1234567", decimal.Decimal("2"), False, False)
     repository.commit()
 
     connection = sqlite3.connect(path)
@@ -403,3 +404,27 @@ def test_upgrade_text_sku_index(tmp_path: str, sku_index: str, valid: bool):
         with pytest.raises(storage.DatabaseUpgradeException, match="non-integer"):
             storage.upgrade_database(path)
         assert dump_database(path) == before
+
+
+def test_upgrade_drops_raw_payload(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "e92b6f4c1a57")
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "INSERT INTO samples "
+        "(sample_time, sku_index, in_promo, raw_payload, price_cents) "
+        "VALUES ('2026-01-01 00:00:00.000000', 1, 1, '{}', 100)"
+    )
+    connection.commit()
+    connection.close()
+
+    storage.upgrade_database(path)
+
+    data = storage.DatabaseReader(path).read("samples")
+    values = dict(zip((c.name for c in data.columns), data.rows[0]))
+    assert "raw_payload" not in values
+    assert (values["sku_index"], values["price_cents"], values["in_promo"]) == (
+        1,
+        100,
+        1,
+    )

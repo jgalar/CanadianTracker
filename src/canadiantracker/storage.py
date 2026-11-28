@@ -309,7 +309,6 @@ class _StorageProductSample(_Base):
         index=True,
     )
     in_promo: Mapped[bool]
-    raw_payload: Mapped[str | None]
     price_cents: Mapped[int]
 
     sku: Mapped[_StorageSku] = relationship(back_populates="samples")
@@ -318,12 +317,10 @@ class _StorageProductSample(_Base):
         self,
         price: decimal.Decimal,
         in_promo: bool,
-        raw_payload: str,
         sku: _StorageSku,
     ):
         self.price_cents = int(price * 100)
         self.in_promo = in_promo
-        self.raw_payload = str(raw_payload)
         self.sample_time = datetime.datetime.now()
         self.sku = sku
 
@@ -581,7 +578,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "e92b6f4c1a57"
+    ALEMBIC_REVISION = "f5a3c0d91b7e"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
 
@@ -830,7 +827,6 @@ class ProductRepository:
         sku_code: str,
         price: decimal.Decimal,
         in_promo: bool,
-        raw_payload: str,
         discard_equal: bool,
     ) -> PriceSampleAddResult:
         sku = self.get_sku_by_code(sku_code)
@@ -861,9 +857,7 @@ class ProductRepository:
             if redundant:
                 self._session.delete(last)
 
-        new_sample = _StorageProductSample(
-            price=price, in_promo=in_promo, raw_payload=raw_payload, sku=sku
-        )
+        new_sample = _StorageProductSample(price=price, in_promo=in_promo, sku=sku)
         self._session.add(new_sample)
         return PriceSampleAddResult(previous_price, discarded_previous=redundant)
 
@@ -1013,15 +1007,13 @@ class DatabaseReader:
         limit: int = 0,
         offset: int = 0,
         from_end: bool = False,
-        excluded_columns: Collection[str] = (),
     ) -> TableRows:
         """Return rows of a table of DATA_TABLES, in primary key order.
 
         Skip `offset` rows, then return at most `limit` of them, or all if it is
-        0.  If `from_end` is True, count both from the end of the table.  Leave
-        out the columns named in `excluded_columns`."""
+        0.  If `from_end` is True, count both from the end of the table."""
         table = _Base.metadata.tables[table_name]
-        columns = [c for c in table.columns if c.name not in excluded_columns]
+        columns = list(table.columns)
         total = self.count(table_name)
 
         num_rows = max(total - offset, 0)
