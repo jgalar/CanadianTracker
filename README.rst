@@ -107,7 +107,8 @@ The retailer's API sometimes returns a page lacking products.  Such a page is
 requested again a few times, and reported at the end of the run if still
 incomplete.  The last page of a category is not checked.
 
-``scrape skus`` skips a product which can't be fetched after a few tries, and
+``scrape skus`` skips the products whose SKUs were checked in the last 7 days,
+see ``--older-than``.  It also skips a product which can't be fetched after a few tries, and
 reports it at the end.  It stops if the retailer keeps refusing the requests (HTTP
 403), or if the responses about many products in a row can't be understood.
 

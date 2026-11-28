@@ -1,3 +1,4 @@
+import datetime
 import decimal
 import json
 import pathlib
@@ -440,3 +441,48 @@ def test_periodic_commit(
     assert result.exit_code == 0, result.output
     assert committed == [num_committed]
     assert storage.DatabaseReader(db_path).count("skus") == 2
+
+
+def test_skus_recently_checked(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    requested: list[str] = []
+
+    def respond(code: str) -> fetch.Response:
+        requested.append(code)
+        if code == "0000001P":
+            return _skus_response("0000001")
+        if code == "0000002P":
+            return _skus_response()
+        if code == "0000003P":
+            return fetch.Response(404, "")
+        raise fetch.FetchError("timed out")
+
+    _fake_product_family(monkeypatch, respond)
+    db_path = _database_with_products(tmp_path, 4)
+    args = ["scrape", "skus", "--db-path", db_path]
+
+    assert CliRunner().invoke(cli, args).exit_code == 0
+
+    # Only the failed product is tried again.
+    requested.clear()
+    result = CliRunner().invoke(cli, args)
+    assert set(requested) == {"0000004P"}
+    assert "Skipped as recently checked: 3\n" in result.output
+
+    for extra, codes in (
+        (["--older-than", "0"], {"0000001P", "0000002P", "0000003P", "0000004P"}),
+        (["--products", "0000001P"], {"0000001P"}),
+    ):
+        requested.clear()
+        assert CliRunner().invoke(cli, [*args, *extra]).exit_code == 0
+        assert set(requested) == codes
+
+
+@pytest.mark.parametrize("age, older_than, due", [(0, 1, 0), (1, 1, 1), (1, 2, 0)])
+def test_sku_check_age(tmp_path: pathlib.Path, age: int, older_than: int, due: int):
+    repository = storage.ProductRepository(_database_with_products(tmp_path, 1))
+    product = repository.products().one()
+    repository.mark_skus_checked(product)
+    assert product.skus_checked
+    product.skus_checked -= datetime.timedelta(days=age)
+
+    assert repository.products_needing_sku_scrape(older_than).count() == due
