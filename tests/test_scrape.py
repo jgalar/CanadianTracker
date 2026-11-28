@@ -611,3 +611,77 @@ def test_products_recently_listed(
     requested.clear()
     assert CliRunner().invoke(cli, args).exit_code == 0
     assert set(requested) == {"A", "B"}
+
+
+@pytest.mark.parametrize(
+    "selection, expected",
+    [
+        (["--skus", "0000001"], {"0000001"}),
+        (["--products", "0000002P"], {"0000002", "0000003"}),
+        (["--skus", "0000001, 0000002", "--products", "0000002P"], None),
+        # Nothing selected, rather than everything.
+        (["--skus", ""], set()),
+        (["--products", "0000003P"], set()),
+    ],
+)
+def test_prices_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    selection: list[str],
+    expected: set[str] | None,
+):
+    db_path = _database_with_products(tmp_path, 3)
+    repository = storage.ProductRepository(db_path)
+    for sku, product in (("1", 1), ("2", 2), ("3", 2)):
+        entry = repository.get_product_by_code(f"{product:07}P")
+        assert entry
+        repository.add_sku(entry, f"000000{sku}", None)
+    # Selected SKUs are processed even if recently checked.
+    repository.mark_prices_checked(["0000001", "0000002", "0000003"])
+    repository.commit()
+    del repository
+    requested: list[str] = []
+
+    def respond(fetcher: object, sku_codes: list[str]) -> fetch.Response:
+        requested.extend(sku_codes)
+        return fetch.Response(200, json.dumps({"skus": []}))
+
+    monkeypatch.setattr(triangle, "request_price_availability", respond)
+    args = ["scrape", "prices", "--db-path", db_path, *selection]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    if expected is None:
+        expected = {"0000001", "0000002", "0000003"}
+    assert sorted(requested) == sorted(expected)
+    assert ("No known SKU for product 0000003P" in result.output) == (
+        "0000003P" in selection
+    )
+
+
+@pytest.mark.parametrize(
+    "command, selection, message",
+    [
+        ("prices", ["--skus", "0000001,9999999"], "No SKU in the database"),
+        ("prices", ["--products", "9999999P"], "No product in the database"),
+        ("prices", ["--products", "bad"], "Wrong format"),
+        ("skus", ["--products", "9999999P"], "No product in the database"),
+        ("skus", ["--products", "bad"], "Wrong format"),
+    ],
+)
+def test_unknown_selection(
+    tmp_path: pathlib.Path, command: str, selection: list[str], message: str
+):
+    db_path = _database_with_products(tmp_path, 1)
+    repository = storage.ProductRepository(db_path)
+    repository.add_sku(repository.products().one(), "0000001", None)
+    repository.commit()
+    del repository
+
+    result = CliRunner().invoke(
+        cli, ["scrape", command, "--db-path", db_path, *selection]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.output

@@ -742,6 +742,18 @@ class ProductRepository:
             ),
         )
 
+    def selected_skus(
+        self, sku_codes: Collection[str], product_codes: Collection[str]
+    ) -> orm.Query[_StorageSku]:
+        """The SKUs having one of `sku_codes`, as well as those of the products
+        having one of `product_codes`."""
+        return self.skus.filter(
+            sqlalchemy.or_(
+                _StorageSku.code.in_(sku_codes),
+                _StorageSku.product.has(_StorageProduct.code.in_(product_codes)),
+            )
+        )
+
     def mark_prices_checked(self, sku_codes: Collection[str]):
         """Record that the price of the SKUs `sku_codes` was just checked."""
         now = datetime.datetime.now()
