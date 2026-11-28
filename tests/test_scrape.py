@@ -551,3 +551,63 @@ def test_prices_failed_request(monkeypatch: pytest.MonkeyPatch, tmp_path: pathli
     assert result.exit_code == 0, result.output
     repository = storage.ProductRepository(db_path)
     assert repository.skus_needing_price_scrape(1).count() == 1
+
+
+@pytest.mark.parametrize(
+    "incomplete, dev_limit", [(False, False), (True, False), (False, True)]
+)
+def test_products_recently_listed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    incomplete: bool,
+    dev_limit: bool,
+):
+    tree = {
+        "categories": [{"id": id, "name": id, "subcategories": []} for id in ("A", "B")]
+    }
+    requested: list[str] = []
+
+    def respond(fetcher: object, category_id: str, page_number: int) -> fetch.Response:
+        requested.append(category_id)
+        # B has two pages, the first one lacking products if not full.
+        num_pages = 2 if category_id == "B" else 1
+        size = 1 if category_id == "A" or incomplete or page_number == 2 else 48
+        products = [
+            {
+                "type": "PRODUCT",
+                "code": f"{page_number}{i:06}P",
+                "title": "Hello",
+                "badges": [],
+                "url": "/foo",
+            }
+            for i in range(size)
+        ]
+        listing = {"pagination": {"total": num_pages}, "products": products}
+        return fetch.Response(200, json.dumps(listing))
+
+    monkeypatch.setattr(
+        triangle,
+        "request_categories",
+        lambda f: fetch.Response(200, json.dumps(tree)),
+    )
+    monkeypatch.setattr(triangle, "request_category_products", respond)
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+    db_path = _create_database(tmp_path)
+    args = ["scrape", "products", "--db-path", db_path]
+    limit = ["--dev-max-pages-per-category", "1"] if dev_limit else []
+
+    result = CliRunner().invoke(cli, [*args, *limit])
+    assert result.exit_code == 0, result.output
+
+    requested.clear()
+    result = CliRunner().invoke(cli, [*args, "--older-than", "1"])
+    assert result.exit_code == 0, result.output
+    complete = not incomplete and not dev_limit
+    assert set(requested) == (set() if complete else {"B"})
+    skipped = 2 if complete else 1
+    assert f"Categories skipped as recently listed: {skipped}\n" in result.output
+
+    # Nothing is skipped by default.
+    requested.clear()
+    assert CliRunner().invoke(cli, args).exit_code == 0
+    assert set(requested) == {"A", "B"}
