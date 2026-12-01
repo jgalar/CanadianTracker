@@ -422,6 +422,16 @@ class PageProgress:
     num_total_pages: int
 
 
+@dataclasses.dataclass(frozen=True)
+class ResumePoint:
+    """Where to go on with the listing of a category."""
+
+    # The first page left to list.
+    page: int
+    # Whether some earlier page was incomplete.
+    incomplete: bool
+
+
 @dataclasses.dataclass
 class ListingStats:
     """Statistics about the listing of an inventory, updated as it progresses."""
@@ -431,6 +441,9 @@ class ListingStats:
     num_categories: int = 0
     # Selected categories left out, being in `skipped_category_ids`.
     num_skipped_categories: int = 0
+    # Categories whose listing went on from where it had stopped, among those
+    # counted.
+    num_resumed_categories: int = 0
     num_categories_counted: int = 0
     num_categories_listed: int = 0
     # Categories without products, and those whose number of pages changed while
@@ -486,6 +499,8 @@ class ProductInventory(Iterable):
         category_attempt_times: Mapping[str, datetime.datetime] | None = None,
         count_pages_first: bool = True,
         on_category_failed: Callable[[str], None] | None = None,
+        category_resume_points: Mapping[str, ResumePoint] | None = None,
+        on_category_progress: Callable[[str, ResumePoint], None] | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -529,6 +544,13 @@ class ProductInventory(Iterable):
         `on_category_failed` is called with the ID of a category once all its
         pages to list were, if some were incomplete.
 
+        `on_category_progress` is called after the products of a page have been
+        yielded, if the category has more pages, with its ID and where to resume
+        its listing.  Pass this as `category_resume_points`, by category ID, to
+        go on from there: these categories are scraped before the others, from
+        that page, unless they no longer have it.  Neither is used if
+        `dev_max_pages_per_category` is not 0.
+
         If `stats` is given, keep it up to date."""
         self._stats = stats if stats is not None else ListingStats()
         self._fetcher = fetcher
@@ -542,6 +564,11 @@ class ProductInventory(Iterable):
         self._on_category_listed = on_category_listed
         self._category_attempt_times = category_attempt_times or {}
         self._on_category_failed = on_category_failed
+        self._resume_points: Mapping[str, ResumePoint] = {}
+        self._on_category_progress = None
+        if dev_max_pages_per_category == 0:
+            self._resume_points = category_resume_points or {}
+            self._on_category_progress = on_category_progress
         self._count_pages_first = count_pages_first
         # The Triangle product listing API seems to have an internal limit
         # that prevents listing more than ~10,000 items. To work around this,
@@ -651,6 +678,32 @@ class ProductInventory(Iterable):
 
             return response
 
+    def _first_page(self, category: _ProductCategory) -> tuple[Response, ResumePoint]:
+        """Request the page from which to list `category`.  Return it, and the
+        point it corresponds to."""
+        point = self._resume_points.get(category.id)
+        if point is not None:
+            # Don't trust an empty page to tell that the category shrank.
+            for ntry in range(1, _INCOMPLETE_PAGE_TRIES + 1):
+                if ntry > 1:
+                    time.sleep(_INCOMPLETE_PAGE_DELAY)
+                    self._stats.num_repeated_requests += 1
+
+                response = self._request_page(category, point.page)
+                listing = response.json()
+                if len(listing.at("products", tjson.ArrayVal)) > 0:
+                    break
+
+            if _num_pages(listing) >= point.page:
+                self._stats.num_resumed_categories += 1
+                return response, point
+
+            logger.info(
+                f"Category {category.full_name} no longer has page {point.page}, listing it from the start"
+            )
+
+        return self._request_page(category, 1), ResumePoint(1, False)
+
     def __iter__(self) -> Iterator[Product]:
         categories = [
             (cat, level)
@@ -666,8 +719,9 @@ class ProductInventory(Iterable):
         self._stats.num_skipped_categories = num_selected - len(categories)
         # The sort is stable: the tree order remains among equals.
         categories.sort(
-            key=lambda c: self._category_attempt_times.get(
-                c[0].id, datetime.datetime.min
+            key=lambda c: (
+                c[0].id not in self._resume_points,
+                self._category_attempt_times.get(c[0].id, datetime.datetime.min),
             )
         )
         if self._dev_max_categories != 0:
@@ -678,49 +732,54 @@ class ProductInventory(Iterable):
 
         self._stats.num_categories = len(categories)
 
-        def count_pages(index: int) -> tuple[Response, int]:
-            """Return the first page of the category of the given index, from 1,
-            and its number of pages."""
-            name = categories[index - 1][0].full_name
-            response = self._request_page(categories[index - 1][0], 1)
+        def num_requests_left(num_pages: int, start: ResumePoint) -> int:
+            requests = _num_listing_requests(
+                num_pages, self._dev_max_pages_per_category
+            )
+            return requests - (start.page - 1)
+
+        def count_pages(index: int) -> tuple[Response, int, ResumePoint]:
+            """Return the first page to list of the category of the given index,
+            from 1, its number of pages, and where its listing starts."""
+            category = categories[index - 1][0]
+            response, start = self._first_page(category)
             num_pages = _num_pages(response.json())
             self._stats.num_categories_counted += 1
 
             if self._on_page_count is not None:
-                self._on_page_count(name, num_pages, index, len(categories))
+                self._on_page_count(
+                    category.full_name, num_pages, index, len(categories)
+                )
 
-            return response, num_pages
+            return response, num_pages, start
 
-        # The first page of each category and its number of pages, if counted
-        # before listing.
-        first_pages: list[tuple[Response | None, int]] = []
+        # The first page to list of each category, its number of pages and where
+        # its listing starts, if counted before listing.
+        first_pages: list[tuple[Response | None, int, ResumePoint]] = []
         if self._count_pages_first:
             first_pages += map(count_pages, range(1, len(categories) + 1))
 
         num_total_pages = sum(
-            _num_listing_requests(num_pages, self._dev_max_pages_per_category)
-            for _, num_pages in first_pages
+            num_requests_left(num_pages, start) for _, num_pages, start in first_pages
         )
         total_page = 0
         self._stats.num_pages = num_total_pages
 
         for index, (cat, level) in enumerate(categories, start=1):
             if self._count_pages_first:
-                first_page, num_pages = first_pages[index - 1]
+                first_page, num_pages, start = first_pages[index - 1]
                 # Free the memory as the categories get listed.
-                first_pages[index - 1] = (None, num_pages)
+                first_pages[index - 1] = (None, num_pages, start)
             else:
-                first_page, num_pages = count_pages(index)
-                num_total_pages += _num_listing_requests(
-                    num_pages, self._dev_max_pages_per_category
-                )
+                first_page, num_pages, start = count_pages(index)
+                num_total_pages += num_requests_left(num_pages, start)
                 self._stats.num_pages = num_total_pages
 
             counted_num_pages = num_pages
             num_category_products = 0
-            page = 1
-            complete = True
-            has_incomplete_page = False
+            page = start.page
+            complete = not start.incomplete
+            has_incomplete_page = start.incomplete
 
             # Attempts at getting the current page, and the most complete
             # response among them.
@@ -728,7 +787,7 @@ class ProductInventory(Iterable):
             best_response = None
 
             # The first page is processed even if the category has no pages.
-            while page == 1 or page <= num_pages:
+            while page == start.page or page <= num_pages:
                 if first_page is not None:
                     response = first_page
                     first_page = None
@@ -807,6 +866,11 @@ class ProductInventory(Iterable):
 
                     yield Product.from_search_result(product, cat.id)
 
+                if page < num_pages and self._on_category_progress is not None:
+                    self._on_category_progress(
+                        cat.id, ResumePoint(page + 1, has_incomplete_page)
+                    )
+
                 if (
                     self._dev_max_pages_per_category != 0
                     and self._dev_max_pages_per_category == page
@@ -817,7 +881,7 @@ class ProductInventory(Iterable):
                 page = page + 1
 
             self._stats.num_categories_listed += 1
-            if num_category_products == 0:
+            if start.page == 1 and num_category_products == 0:
                 self._stats.num_empty_categories += 1
             if num_pages != counted_num_pages:
                 self._stats.num_resized_categories += 1

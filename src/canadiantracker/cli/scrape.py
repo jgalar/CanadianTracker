@@ -135,7 +135,8 @@ def scrape_products(
     Products are listed from all categories, unless restricted to either those
     selected by CATEGORIES, or those of the levels selected with
     --category-levels.  Those never attempted come first, then those whose
-    listing was attempted the longest ago.
+    listing was attempted the longest ago.  Before all of these come those whose
+    listing stopped partway in the last 7 days: it is resumed from there.
 
     Each of CATEGORIES is one of the following, ID being a category ID as shown
     by "ct api categories".  Quote those containing "*" to protect them from the
@@ -151,8 +152,8 @@ def scrape_products(
 
     Example: DC0000001 'DC0000001/**' selects a category and all those under it.
 
-    To resume a scrape which didn't finish, use --older-than 1 to skip the
-    categories already listed today.  Listings vary from one time to the next, so
+    To resume a scrape which didn't finish today, use --older-than 1 to skip the
+    categories already listed.  Listings vary from one time to the next, so
     listing a category again can find more products.
 
     For products having a single SKU, also record that SKU and its price.
@@ -190,6 +191,10 @@ def scrape_products(
         with utils.database_write(repository):
             repository.mark_category_listing_failed(category_id)
 
+    def save_progress(category_id: str, point: triangle.ResumePoint):
+        with utils.database_write(repository):
+            repository.set_category_resume_point(category_id, point)
+
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(context, max_requests, max_duration),
@@ -205,6 +210,8 @@ def scrape_products(
             on_category_listed=mark_listed,
             category_attempt_times=repository.category_attempt_times(),
             on_category_failed=mark_listing_failed,
+            category_resume_points=repository.category_resume_points(),
+            on_category_progress=save_progress,
             count_pages_first=count_pages_first,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(

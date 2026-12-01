@@ -23,6 +23,8 @@ import sqlalchemy.exc
 from sqlalchemy import event, func, orm
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
+from canadiantracker import triangle
+
 if TYPE_CHECKING:
     from sqlalchemy.pool.base import _ConnectionRecord
 
@@ -371,8 +373,18 @@ class _StorageCategory(_Base):
     last_listed: Mapped[datetime.datetime | None]
     # Last time listing all of its pages left some incomplete.
     listing_failed: Mapped[datetime.datetime | None]
+    # If a listing stopped before its last page: the page to go on from, whether
+    # some earlier page was incomplete, and when this was recorded.
+    resume_page: Mapped[int | None]
+    resume_incomplete: Mapped[bool | None]
+    resume_time: Mapped[datetime.datetime | None]
 
     parent: Mapped[_StorageCategory | None] = relationship(remote_side=[index])
+
+    def clear_resume_point(self):
+        self.resume_page = None
+        self.resume_incomplete = None
+        self.resume_time = None
 
     def __repr__(self) -> str:
         return f"_StorageCategory(id={self.id}, name={self.name})"
@@ -611,9 +623,11 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "a7c4e2d91f08"
+    ALEMBIC_REVISION = "b8d1f5a3e627"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
+    # Age after which an unfinished listing of a category is not resumed.
+    RESUME_MAX_AGE = datetime.timedelta(days=7)
 
     def __init__(self, path: str):
         path = os.path.abspath(path)
@@ -1040,11 +1054,34 @@ class ProductRepository:
         """Record that the products of a known category were just listed."""
         category = self.categories.filter_by(id=category_id).one()
         category.last_listed = datetime.datetime.now()
+        category.clear_resume_point()
 
     def mark_category_listing_failed(self, category_id: str):
         """Record that listing the products of a known category just failed."""
         category = self.categories.filter_by(id=category_id).one()
         category.listing_failed = datetime.datetime.now()
+        category.clear_resume_point()
+
+    def category_resume_points(self) -> dict[str, triangle.ResumePoint]:
+        """Return where to go on with the listings which stopped recently enough,
+        by category ID."""
+        cutoff = datetime.datetime.now() - self.RESUME_MAX_AGE
+        recent = self.categories.filter(_StorageCategory.resume_time >= cutoff)
+        result = {}
+        for category in recent:
+            assert category.resume_page is not None
+            result[category.id] = triangle.ResumePoint(
+                category.resume_page, bool(category.resume_incomplete)
+            )
+
+        return result
+
+    def set_category_resume_point(self, category_id: str, point: triangle.ResumePoint):
+        """Record where to go on with the listing of a known category."""
+        category = self.categories.filter_by(id=category_id).one()
+        category.resume_page = point.page
+        category.resume_incomplete = point.incomplete
+        category.resume_time = datetime.datetime.now()
 
     def delete_sample(self, sample: _StorageProductSample):
         self._session.delete(sample)

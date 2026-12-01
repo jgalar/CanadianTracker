@@ -939,3 +939,64 @@ def test_no_lock_without_database(tmp_path: pathlib.Path):
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 1
     assert not list(tmp_path.iterdir())
+
+
+def test_products_resume(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    """A category larger than the limit gets listed over several runs."""
+    requested: list[int] = []
+
+    def respond(fetcher: object, category_id: str, page_number: int) -> fetch.Response:
+        # The limit applies to what the fetcher sends.
+        assert isinstance(fetcher, fetch.Fetcher)
+        fetcher.get("", headers={})
+        requested.append(page_number)
+        products = [
+            {
+                "type": "PRODUCT",
+                "code": f"{page_number}{i:06}P",
+                "title": "Hello",
+                "badges": [],
+                "url": "/foo",
+            }
+            for i in range(48)
+        ]
+        listing = {"pagination": {"total": 5}, "products": products}
+        return fetch.Response(200, json.dumps(listing))
+
+    tree = {"categories": [{"id": "A", "name": "A", "subcategories": []}]}
+    monkeypatch.setattr(
+        fetch.CurlFetcher, "get", lambda *args, **kwargs: fetch.Response(200, "")
+    )
+    monkeypatch.setattr(
+        triangle,
+        "request_categories",
+        lambda f: fetch.Response(200, json.dumps(tree)),
+    )
+    monkeypatch.setattr(triangle, "request_category_products", respond)
+    db_path = _create_database(tmp_path)
+    args = ["--request-interval", "0", "scrape", "products", "--db-path", db_path]
+
+    for expected in ([1, 2], [3, 4], [5]):
+        requested.clear()
+        result = CliRunner().invoke(cli, [*args, "--max-requests", "2"])
+        assert result.exit_code == 0, result.output
+        assert requested == expected
+
+    repository = storage.ProductRepository(db_path)
+    assert repository.recently_listed_category_ids(1) == {"A"}
+    assert repository.category_resume_points() == {}
+    assert repository.counts().products == 5 * 48
+
+
+def test_resume_point_expiry(tmp_path: pathlib.Path):
+    repository = storage.ProductRepository(_create_database(tmp_path))
+    category = triangle._ProductCategory("A", "A", [])
+    repository.sync_categories([category])
+    point = triangle.ResumePoint(3, True)
+    repository.set_category_resume_point("A", point)
+    assert repository.category_resume_points() == {"A": point}
+
+    entry = repository.categories.one()
+    assert entry.resume_time
+    entry.resume_time -= repository.RESUME_MAX_AGE
+    assert repository.category_resume_points() == {}
