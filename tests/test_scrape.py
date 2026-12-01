@@ -1,5 +1,6 @@
 import datetime
 import decimal
+import fcntl
 import json
 import pathlib
 import signal
@@ -899,3 +900,32 @@ def test_limit(
     assert result.exit_code == 0, result.output
     assert "Summary: scrape stopped at its limit" in result.output
     assert "Reached the" in result.output
+
+
+@pytest.mark.parametrize("command", ["products", "skus", "prices"])
+def test_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, command: str):
+    _fake_inventory(monkeypatch, lambda: iter(()))
+    db_path = _create_database(tmp_path)
+    # The same database, reached through another path.
+    link = tmp_path / "link.db"
+    link.symlink_to(db_path)
+    args = ["scrape", command, "--db-path", str(link)]
+
+    with open(db_path + ".lock", "a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 1
+    assert "Another scrape" in result.output
+
+    # The lock is released at the end of each command.
+    for _ in range(2):
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+
+
+def test_no_lock_without_database(tmp_path: pathlib.Path):
+    args = ["scrape", "prices", "--db-path", str(tmp_path / "missing.db")]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1
+    assert not list(tmp_path.iterdir())

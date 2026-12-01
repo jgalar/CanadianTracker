@@ -1,5 +1,7 @@
 import contextlib
+import fcntl
 import logging
+import os
 import signal
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -144,6 +146,28 @@ def get_product_repository_from_sqlite_file_check_version(
         _fail_database_not_found(e)
     except storage.InvalidDatabaseRevisionException as e:
         _fail_invalid_revision(e)
+
+
+def lock_database(context: typer.Context, path: str):
+    """Lock the database at `path` against the other commands locking it, until
+    the current command finishes.  Fail if one of them is running.
+
+    Call it before opening the database, for the lock to be released last."""
+    # Opening the database reports it as missing.
+    if not os.path.isfile(path):
+        return
+
+    # The lock is on a file of its own, so as to not interfere with SQLite.  It
+    # is left behind: removing it would let two commands lock different files.
+    lock_path = os.path.realpath(path) + ".lock"
+    try:
+        lock_file = context.with_resource(open(lock_path, "a"))
+        # Released when the file is closed, or when the process dies.
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fail(f"Another scrape of {path} is running ({lock_path} is locked)")
+    except OSError as e:
+        fail(f"Failed to lock {lock_path}: {e}")
 
 
 def get_product_repository_from_sqlite_file_auto_upgrade(

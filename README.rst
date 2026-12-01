@@ -200,6 +200,10 @@ as long after each such response in a row, up to 10 minutes.  A ``Retry-After``
 header asking for longer is obeyed, up to an hour.  With the ``chromium``
 backend, it is only seen if the retailer lets the page read it.
 
+Only one scrape can run on a database at a time, for slow runs and the next ones
+not to send requests together: another one fails right away.  The lock is held on
+a file named after the database, with ``.lock`` appended, which is left behind.
+
 Fetch Backends
 --------------
 

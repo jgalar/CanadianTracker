@@ -1,3 +1,4 @@
 *.pyc
 .vscode
 chromium-profile/
+*.sqlite.lock

@@ -65,7 +65,8 @@ def scrape():
       - skus: fetch the SKUs of the known products
       - prices: fetch the current price of the known SKUs
 
-    The database, created with "ct init", is upgraded as needed.
+    The database, created with "ct init", is upgraded as needed.  Only one of
+    these commands can run on a database at a time.
 
     Use --help on any of the commands for more information on their role and options.
     """
@@ -170,6 +171,7 @@ def scrape_products(
             "can't be used with --category-levels", param_hint="'CATEGORIES'"
         )
 
+    utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
@@ -413,6 +415,7 @@ def scrape_skus(
     stops if the retailer keeps refusing the requests, or if the format of its
     responses seems to have changed.
     """
+    utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
@@ -547,6 +550,7 @@ def scrape_prices(
     stops if the retailer keeps refusing the requests, or if the format of its
     responses seems to have changed.
     """
+    utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
