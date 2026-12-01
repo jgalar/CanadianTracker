@@ -21,6 +21,10 @@ class FetcherUnavailableError(FetchError):
     """Raised when the fetcher can't send any request.  Retrying is pointless."""
 
 
+class BudgetExhaustedError(FetcherUnavailableError):
+    """Raised instead of sending a request exceeding the limits set on them."""
+
+
 @dataclass
 class Response:
     """The response to an HTTP request."""

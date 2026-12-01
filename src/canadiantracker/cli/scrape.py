@@ -6,12 +6,34 @@ from typing import Annotated
 import sqlalchemy.exc
 import typer
 
-from canadiantracker import storage, triangle
+from canadiantracker import fetch, storage, triangle
 from canadiantracker.cli import scrape_progress, scrape_summary, utils
 
 logger = logging.getLogger(__name__)
 
 cli = typer.Typer(no_args_is_help=True, rich_markup_mode=None)
+
+
+_MaxRequestsOption = Annotated[
+    int,
+    typer.Option(
+        min=0,
+        metavar="NUM",
+        help="Stop after sending NUM requests, retries included (0: no limit)",
+    ),
+]
+
+_MaxDurationOption = Annotated[
+    float,
+    typer.Option(
+        min=0,
+        metavar="MINUTES",
+        help="Stop sending requests after MINUTES minutes (0: no limit)",
+    ),
+]
+
+# Outcome of a scrape stopped by one of these options.
+_LIMITED_OUTCOME = "stopped at its limit"
 
 
 def print_welcome():
@@ -89,6 +111,8 @@ def scrape_products(
             "days, today included (0: skip none)",
         ),
     ] = 0,
+    max_requests: _MaxRequestsOption = 0,
+    max_duration: _MaxDurationOption = 0,
     dev_max_categories: Annotated[
         int,
         typer.Option(
@@ -149,9 +173,12 @@ def scrape_products(
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
     )
+    # With a limit, don't spend it on counting the pages of categories that may
+    # not get listed.
+    count_pages_first = max_requests == 0 and max_duration == 0
     incomplete_pages: list[str] = []
     summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
-    progress = scrape_progress.ProductsProgress()
+    progress = scrape_progress.ProductsProgress(count_pages_first)
 
     def mark_listed(category_id: str):
         with utils.database_write(repository):
@@ -159,7 +186,7 @@ def scrape_products(
 
     try:
         inventory = triangle.ProductInventory(
-            utils.get_fetcher(context),
+            utils.get_fetcher(context, max_requests, max_duration),
             category_levels_to_scrape=levels,
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
@@ -171,6 +198,7 @@ def scrape_products(
             skipped_category_ids=repository.recently_listed_category_ids(older_than),
             on_category_listed=mark_listed,
             category_listing_times=repository.category_listing_times(),
+            count_pages_first=count_pages_first,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
                     f"category {name}, page {page}/{num_pages}: "
@@ -187,6 +215,7 @@ def scrape_products(
     # Products that could not be added, by code: a product can be listed in
     # several categories.
     failures: dict[str, str] = {}
+    limit_reason: str | None = None
 
     # Print the summary even if interrupted.
     outcome = "failed"
@@ -198,6 +227,9 @@ def scrape_products(
                 with utils.database_write(repository):
                     _add_product(repository, product, failures, summary)
         outcome = "completed"
+    except fetch.BudgetExhaustedError as e:
+        outcome = _LIMITED_OUTCOME
+        limit_reason = str(e)
     except KeyboardInterrupt:
         outcome = "interrupted"
         raise
@@ -207,6 +239,14 @@ def scrape_products(
             f"Failed to add {len(failures)} product(s)", list(failures.values())
         )
         _print_summary(repository, summary, outcome)
+
+    _print_limit(limit_reason)
+
+
+def _print_limit(reason: str | None):
+    """Say which limit stopped the scrape, if one did."""
+    if reason is not None:
+        typer.echo(f"\n{reason}.")
 
 
 def _print_summary(
@@ -355,6 +395,8 @@ def scrape_skus(
             "days, today included (0: skip none)",
         ),
     ] = 7,
+    max_requests: _MaxRequestsOption = 0,
+    max_duration: _MaxDurationOption = 0,
 ):
     """
     Fetch product SKUs.
@@ -386,7 +428,7 @@ def scrape_skus(
         )
         count = products_query.count()
 
-    fetcher = utils.get_fetcher(context)
+    fetcher = utils.get_fetcher(context, max_requests, max_duration)
     summary = scrape_summary.SkusSummary(
         num_products=count,
         num_skipped=num_skipped,
@@ -396,6 +438,7 @@ def scrape_skus(
     missing: list[str] = []
     failures: list[str] = []
     abort_reason: str | None = None
+    limit_reason: str | None = None
 
     # Print the summary even if interrupted.
     outcome = "failed"
@@ -436,6 +479,9 @@ def scrape_skus(
     except triangle.ScrapeAbortedException as e:
         outcome = "stopped"
         abort_reason = _describe_abort(e)
+    except fetch.BudgetExhaustedError as e:
+        outcome = _LIMITED_OUTCOME
+        limit_reason = str(e)
     except KeyboardInterrupt:
         outcome = "interrupted"
         raise
@@ -446,6 +492,7 @@ def scrape_skus(
         )
         _print_summary(repository, summary, outcome)
 
+    _print_limit(limit_reason)
     if abort_reason is not None:
         utils.fail(abort_reason)
 
@@ -482,6 +529,8 @@ def scrape_prices(
             "price changes",
         ),
     ] = True,
+    max_requests: _MaxRequestsOption = 0,
+    max_duration: _MaxDurationOption = 0,
 ):
     """
     Fetch current product prices.
@@ -528,6 +577,7 @@ def scrape_prices(
     progress = scrape_progress.PricesProgress(count)
     failures: list[str] = []
     abort_reason: str | None = None
+    limit_reason: str | None = None
 
     def mark_checked(codes: Sequence[str]):
         with utils.database_write(repository):
@@ -540,7 +590,7 @@ def scrape_prices(
         failures.append(f"{reason}: {', '.join(codes)}")
 
     price_fetcher = triangle.PriceFetcher(
-        utils.get_fetcher(context),
+        utils.get_fetcher(context, max_requests, max_duration),
         map(lambda s: s.code, query),
         on_checked=mark_checked,
         on_failed=add_failure,
@@ -568,6 +618,9 @@ def scrape_prices(
     except triangle.ScrapeAbortedException as e:
         outcome = "stopped"
         abort_reason = _describe_abort(e)
+    except fetch.BudgetExhaustedError as e:
+        outcome = _LIMITED_OUTCOME
+        limit_reason = str(e)
     except KeyboardInterrupt:
         outcome = "interrupted"
         raise
@@ -577,5 +630,6 @@ def scrape_prices(
         )
         _print_summary(repository, summary, outcome)
 
+    _print_limit(limit_reason)
     if abort_reason is not None:
         utils.fail(abort_reason)

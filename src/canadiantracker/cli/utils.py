@@ -75,8 +75,13 @@ def database_write(repository: storage.ProductRepository) -> Iterator[None]:
         repository.commit_periodically()
 
 
-def get_fetcher(context: typer.Context) -> fetch.Fetcher:
+def get_fetcher(
+    context: typer.Context, max_requests: int = 0, max_minutes: float = 0
+) -> fetch.Fetcher:
     """Create the fetcher selected on the command line.
+
+    Unless they are 0, limit the number of requests it sends to `max_requests`,
+    and the time during which it sends them to `max_minutes`.
 
     It is closed when the current command finishes."""
     options = context.find_object(FetchOptions)
@@ -88,7 +93,12 @@ def get_fetcher(context: typer.Context) -> fetch.Fetcher:
     else:
         fetcher = fetch.CurlFetcher()
 
-    fetcher = fetch.ThrottledFetcher(fetcher, options.request_interval)
+    fetcher = fetch.ThrottledFetcher(
+        fetcher,
+        options.request_interval,
+        max_requests=max_requests,
+        max_duration=60 * max_minutes,
+    )
 
     context.call_on_close(fetcher.close)
     return fetcher

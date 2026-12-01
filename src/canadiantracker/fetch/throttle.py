@@ -1,4 +1,4 @@
-"""Limit the rate of the requests, and slow down when the server objects."""
+"""Limit the requests and their rate, and slow down when the server objects."""
 
 import datetime
 import email.utils
@@ -7,7 +7,12 @@ import random
 import time
 from collections.abc import Callable, Mapping
 
-from canadiantracker.fetch.base import DEFAULT_TIMEOUT, Fetcher, Response
+from canadiantracker.fetch.base import (
+    DEFAULT_TIMEOUT,
+    BudgetExhaustedError,
+    Fetcher,
+    Response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +56,24 @@ class ThrottledFetcher(Fetcher):
     longer before the next one: progressively longer if the objections go on, and
     at least as long as the response asks for."""
 
-    def __init__(self, fetcher: Fetcher, interval: float):
+    def __init__(
+        self,
+        fetcher: Fetcher,
+        interval: float,
+        max_requests: int = 0,
+        max_duration: float = 0,
+    ):
         """Start the requests `interval` seconds apart on average, or, if it is 0,
-        only wait after objections.  Closing this fetcher closes `fetcher`."""
+        only wait after objections.  Closing this fetcher closes `fetcher`.
+
+        Unless they are 0, send at most `max_requests` requests, and start none
+        `max_duration` seconds or more from now.  Raise BudgetExhaustedError
+        instead of sending the others, without waiting."""
         self._fetcher = fetcher
         self._interval = interval
+        self._max_requests = max_requests
+        self._num_requests = 0
+        self._deadline = time.monotonic() + max_duration if max_duration else None
         # Time before which the next request must not start.
         self._next_start: float | None = None
         # Latest responses in a row objecting to the requests.
@@ -83,11 +101,24 @@ class ThrottledFetcher(Fetcher):
 
     def _send(self, send: Callable[[], Response]) -> Response:
         """Wait until a request is allowed to start, then send it."""
-        now = time.monotonic()
-        if self._next_start is not None and now < self._next_start:
-            time.sleep(self._next_start - now)
-            now = self._next_start
+        if self._max_requests and self._num_requests >= self._max_requests:
+            raise BudgetExhaustedError(
+                f"Reached the limit of {self._max_requests} request(s)"
+            )
 
+        now = time.monotonic()
+        start = now
+        if self._next_start is not None:
+            start = max(now, self._next_start)
+
+        if self._deadline is not None and start >= self._deadline:
+            raise BudgetExhaustedError("Reached the time limit")
+
+        if start > now:
+            time.sleep(start - now)
+            now = start
+
+        self._num_requests += 1
         jitter = random.uniform(1 - _JITTER, 1 + _JITTER)
         self._next_start = now + self._interval * jitter
 

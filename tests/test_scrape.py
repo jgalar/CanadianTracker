@@ -857,3 +857,45 @@ def test_prices_single_failure_in_refused_batch(
     assert "  got status code 500: 0000002\n" in result.output
     repository = storage.ProductRepository(db_path)
     assert sorted(s.sku.code for s in repository.samples) == ["0000001", "0000003"]
+
+
+@pytest.mark.parametrize(
+    "command, limit",
+    [
+        ("products", ["--max-requests", "2"]),
+        ("skus", ["--max-requests", "2"]),
+        ("prices", ["--max-requests", "1"]),
+        ("skus", ["--max-duration", "0.001"]),
+    ],
+)
+def test_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    command: str,
+    limit: list[str],
+):
+    """A scrape reaching its limit ends successfully with a summary."""
+
+    def send(*args: object, **kwargs: object) -> fetch.Response:
+        listing = {"pagination": {"total": 1}, "products": [], "skus": []}
+        categories = [{"id": id, "name": id, "subcategories": []} for id in "ABC"]
+        return fetch.Response(200, json.dumps({**listing, "categories": categories}))
+
+    monkeypatch.setattr(fetch.CurlFetcher, "get", send)
+    monkeypatch.setattr(fetch.CurlFetcher, "post", send)
+    monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+    db_path = _database_with_products(tmp_path, 120)
+    repository = storage.ProductRepository(db_path)
+    for index in range(1, 121):
+        product = repository.get_product_by_code(f"{index:07}P")
+        assert product
+        repository.add_sku(product, f"{index:07}", None)
+    repository.commit()
+    del repository
+    args = ["--request-interval", "1", "scrape", command, "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, [*args, *limit])
+
+    assert result.exit_code == 0, result.output
+    assert "Summary: scrape stopped at its limit" in result.output
+    assert "Reached the" in result.output
