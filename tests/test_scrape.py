@@ -57,7 +57,9 @@ def test_failed_products_summary(
 
     _fake_inventory(monkeypatch, inventory)
     db_path = _create_database(tmp_path)
-    result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
+    result = CliRunner().invoke(
+        cli, ["scrape", "products", "--no-skus", "--db-path", db_path]
+    )
 
     assert result.exit_code == (130 if interrupt else 0)
     summary = result.output.split("Failed to add 1 product(s):")[1]
@@ -86,7 +88,7 @@ def test_products_stats(
 
     _fake_inventory(monkeypatch, inventory)
     db_path = _create_database(tmp_path)
-    args = ["scrape", "products", "--db-path", db_path]
+    args = ["scrape", "products", "--no-skus", "--db-path", db_path]
     outcome = "interrupted" if interrupt else "completed"
 
     name = "Old"
@@ -146,7 +148,7 @@ def test_products_categories(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.
         lambda f, category_id, page_number: fetch.Response(200, json.dumps(listing)),
     )
     db_path = _create_database(tmp_path)
-    args = ["scrape", "products", "--db-path", db_path]
+    args = ["scrape", "products", "--no-skus", "--db-path", db_path]
 
     output = CliRunner().invoke(cli, args).output
     assert "Distinct links observed: 2\n    new: 2\n" in output
@@ -184,7 +186,9 @@ def test_products_interrupt_while_writing(
     db_path = _create_database(tmp_path)
     sqlalchemy.event.listen(sqlalchemy.Engine, "before_cursor_execute", interrupt)
     try:
-        result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
+        result = CliRunner().invoke(
+            cli, ["scrape", "products", "--no-skus", "--db-path", db_path]
+        )
     finally:
         sqlalchemy.event.remove(sqlalchemy.Engine, "before_cursor_execute", interrupt)
 
@@ -599,7 +603,7 @@ def test_products_recently_listed(
     monkeypatch.setattr(triangle, "request_category_products", respond)
     monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
     db_path = _create_database(tmp_path)
-    args = ["scrape", "products", "--db-path", db_path]
+    args = ["scrape", "products", "--no-skus", "--db-path", db_path]
     limit = ["--dev-max-pages-per-category", "1"] if dev_limit else []
 
     result = CliRunner().invoke(cli, [*args, *limit])
@@ -974,7 +978,15 @@ def test_products_resume(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
     )
     monkeypatch.setattr(triangle, "request_category_products", respond)
     db_path = _create_database(tmp_path)
-    args = ["--request-interval", "0", "scrape", "products", "--db-path", db_path]
+    args = [
+        "--request-interval",
+        "0",
+        "scrape",
+        "products",
+        "--no-skus",
+        "--db-path",
+        db_path,
+    ]
 
     for expected in ([1, 2], [3, 4], [5]):
         requested.clear()
@@ -1000,3 +1012,133 @@ def test_resume_point_expiry(tmp_path: pathlib.Path):
     assert entry.resume_time
     entry.resume_time -= repository.RESUME_MAX_AGE
     assert repository.category_resume_points() == {}
+
+
+def _listed_products() -> Iterator[triangle.Product]:
+    """Products as listed: single-SKU with its SKU, multi-SKU, unknown, missing,
+    failing, and the multi-SKU one again."""
+    single = triangle.Product(
+        "0000001P",
+        "Single",
+        False,
+        "/s",
+        False,
+        triangle.Sku("0000001", "000-0001-0"),
+        decimal.Decimal(5),
+    )
+    multi = triangle.Product("0000002P", "Multi", False, "/m", True)
+    yield single
+    yield multi
+    yield triangle.Product("0000003P", "Unknown", False, "/u")
+    yield triangle.Product("0000004P", "Missing", False, "/g", True)
+    yield triangle.Product("0000005P", "Failing", False, "/f", True)
+    # Listed in another category.
+    yield multi
+
+
+def test_products_fetch_skus(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    requested: list[str] = []
+
+    def respond(code: str) -> fetch.Response:
+        requested.append(code)
+        if code == "0000004P":
+            return fetch.Response(410, "")
+        if code == "0000005P":
+            raise fetch.FetchError("timed out")
+        if code == "0000003P":
+            return _skus_response()
+        return _skus_response("0000002", "0000012")
+
+    _fake_inventory(monkeypatch, _listed_products)
+    _fake_product_family(monkeypatch, respond)
+    db_path = _create_database(tmp_path)
+    args = ["--request-interval", "0", "scrape", "products", "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    assert requested == ["0000002P", "0000003P", "0000004P"] + ["0000005P"] * 5
+    assert "1 product(s) no longer existing:\n  0000004P Missing\n" in result.output
+    assert "Failed to get the SKUs of 1 product(s):\n" in result.output
+    for line in (
+        "Checked: 4",
+        "with SKUs: 1",
+        "without SKUs: 1",
+        "no longer existing: 1",
+        "failed: 1",
+        "Distinct SKUs recorded: 2",
+    ):
+        assert f"  {line}\n" in result.output
+
+    repository = storage.ProductRepository(db_path)
+    skus = {s.code: s.product.code for s in repository.skus}
+    assert skus == {
+        "0000001": "0000001P",
+        "0000002": "0000002P",
+        "0000012": "0000002P",
+    }
+    checked = {p.code for p in repository.products() if p.skus_checked}
+    assert checked == {"0000002P", "0000003P", "0000004P"}
+    failed = {p.code for p in repository.products() if p.skus_check_failed}
+    assert failed == {"0000005P"}
+    del repository
+
+    # Only the failed product is tried again, then all of them on request.
+    requested.clear()
+    assert CliRunner().invoke(cli, args).exit_code == 0
+    assert set(requested) == {"0000005P"}
+    requested.clear()
+    assert CliRunner().invoke(cli, [*args, "--skus-older-than", "0"]).exit_code == 0
+    assert set(requested) == {"0000002P", "0000003P", "0000004P", "0000005P"}
+
+
+def test_products_no_skus(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    _fake_inventory(monkeypatch, _listed_products)
+    _fake_product_family(monkeypatch, lambda code: pytest.fail("Requested"))
+    db_path = _create_database(tmp_path)
+    args = ["scrape", "products", "--no-skus", "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    assert "Products whose SKUs were fetched" not in result.output
+
+
+def test_products_skus_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    """The limit covers the requests for the SKUs."""
+    requested: list[str] = []
+
+    def respond(fetcher: fetch.Fetcher, code: str) -> fetch.Response:
+        fetcher.get("", headers={})
+        requested.append(code)
+        return _skus_response()
+
+    _fake_inventory(monkeypatch, _listed_products)
+    monkeypatch.setattr(triangle, "request_product_family", respond)
+    monkeypatch.setattr(
+        fetch.CurlFetcher, "get", lambda *args, **kwargs: fetch.Response(200, "")
+    )
+    db_path = _create_database(tmp_path)
+    args = ["--request-interval", "0", "scrape", "products", "--db-path", db_path]
+
+    result = CliRunner().invoke(cli, [*args, "--max-requests", "2"])
+
+    assert result.exit_code == 0, result.output
+    assert "Summary: scrape stopped at its limit" in result.output
+    assert requested == ["0000002P", "0000003P"]
+
+
+def test_products_skus_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+    def products() -> Iterator[triangle.Product]:
+        for index in range(1, 30):
+            yield triangle.Product(f"{index:07}P", "Multi", False, "/m", True)
+
+    _fake_inventory(monkeypatch, products)
+    _fake_product_family(monkeypatch, lambda code: fetch.Response(403, "Denied"))
+    db_path = _create_database(tmp_path)
+
+    result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
+
+    assert result.exit_code == 1
+    assert "Summary: scrape stopped" in result.output
+    assert "were refused" in result.output

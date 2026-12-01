@@ -7,8 +7,8 @@ retailer using the internal API that powers
 `CanadianTire.ca <https://www.canadiantire.ca>`_.
 
 Due to the design of the Canadian Tire API and its relatively poor
-performance, it does so in multiple steps implemented as the following commands:
-``ct scrape products``, ``ct scrape skus``, and ``ct scrape prices``.
+performance, it does so in two steps implemented as the following commands:
+``ct scrape products`` (which also fetches SKUs) and ``ct scrape prices``.
 
 All functionality is available through the ``ct`` command:
 
@@ -57,12 +57,11 @@ database unchanged.  After an upgrade, the database is vacuumed to give back the
 unused space, which temporarily needs more disk space.  The other commands require an up-to-date database.
 
 You are then ready to start scraping the inventory, to get an up-to-date list
-of products:
+of products and their SKUs:
 
 .. code-block:: console:
 
   $ poetry run ct scrape products
-  $ poetry run ct scrape skus
 
 By default, products are listed from all categories of the category tree, which
 takes a long time.  ``--category-levels`` restricts this to a comma-separated
@@ -113,22 +112,26 @@ The retailer's API sometimes returns a page lacking products.  Such a page is
 requested again a few times, and reported at the end of the run if still
 incomplete.  The last page of a category is not checked.
 
-``scrape skus`` skips the products whose SKUs were checked in the last 7 days,
-see ``--older-than``.  It also skips a product which can't be fetched after a few tries, and
-reports it at the end.  It stops if the retailer keeps refusing the requests (HTTP
-403), or if the responses about many products in a row can't be understood.
+``scrape products`` records the SKU and current price of the products having a
+single SKU, as the listing gives them.  For the others, it fetches their SKUs
+right after meeting them, once per run for a product listed in several
+categories, and unless they were checked in the last 7 days, see
+``--skus-older-than``.  ``--no-skus`` only lists the products.  A product which
+can't be fetched after a few tries is skipped, and reported at the end.  The scrape
+stops if the retailer keeps refusing the requests (HTTP 403), or if the responses
+about many products in a row can't be understood.  The limits described below
+cover these requests too.
 
-To only fetch the SKUs of some products, whether recently checked or not, give
-their codes:
+``scrape skus`` does the same for products which listing doesn't reach, such as
+those not yet listed with their SKUs.  It skips the products checked in the last 7
+days, see ``--older-than``.  To only fetch the SKUs of some products, whether
+recently checked or not, give their codes:
 
 .. code-block:: console
 
   $ poetry run ct scrape skus 1234567P 7654321P
 
-``scrape products`` also records the SKU and current price of the products
-having a single SKU, which ``scrape skus`` then skips.
-
-Once this is done, you can scrape the prices of the products in the inventory:
+Then you can scrape the prices of the products in the inventory:
 
 .. code-block:: console:
 

@@ -141,6 +141,11 @@ class ProductsProgress(_ScrapeProgress):
     def on_product(self, index: int, product: triangle.Product):
         self._line(f"  [{index}] {product.code} {product.name}")
 
+    def on_skus(self, code: str, name: str):
+        """Call before fetching the SKUs of a product."""
+        self._progress.current_item = f"{code} {name}: fetching SKUs"
+        self._line(f"    Fetching the SKUs of {code}")
+
 
 class SkusProgress(_ScrapeProgress):
     """Show the progress of a scrape of the SKUs of `num_products` products."""

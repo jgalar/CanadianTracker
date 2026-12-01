@@ -59,11 +59,13 @@ def scrape():
 
     \b
     Due to the design of the Canadian Tire API and its relatively poor
-    performance, this is done in multiple steps, to be run in this order:
+    performance, this is done in two steps, to be run in this order:
       - products: fetch the list of products and their static properties, as
-        well as the SKU and price of those having a single SKU
-      - skus: fetch the SKUs of the known products
+        well as their SKUs, and the price of those having a single SKU
       - prices: fetch the current price of the known SKUs
+
+    The skus command fetches the SKUs of known products, for those which
+    the products step didn't reach.
 
     The database, created with "ct init", is upgraded as needed.  Only one of
     these commands can run on a database at a time.
@@ -116,6 +118,22 @@ def scrape_products(
             "days, today included (0: skip none)",
         ),
     ] = 0,
+    skus: Annotated[
+        bool,
+        typer.Option(
+            "--skus/--no-skus",
+            help="Whether to fetch the SKUs of the multi-SKU products listed",
+        ),
+    ] = True,
+    skus_older_than: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            metavar="DAYS",
+            help="Don't fetch the SKUs of the products checked in the last DAYS "
+            "calendar days, today included (0: fetch all)",
+        ),
+    ] = 7,
     max_requests: _MaxRequestsOption = 0,
     max_duration: _MaxDurationOption = 0,
     dev_max_categories: Annotated[
@@ -160,7 +178,10 @@ def scrape_products(
     categories already listed.  Listings vary from one time to the next, so
     listing a category again can find more products.
 
-    For products having a single SKU, also record that SKU and its price.
+    For products having a single SKU, also record that SKU and its price.  For
+    the others, fetch their SKUs, as "ct scrape skus" does, unless the SKUs were
+    checked recently (see --skus-older-than) or --no-skus is given.  The limits
+    (--max-requests, --max-duration) cover these requests too.
 
     The category tree is recorded, as well as the categories in whose listings
     each product is found.
@@ -168,7 +189,9 @@ def scrape_products(
     On a terminal, progress bars are shown.  Use "ct -d" to also see the
     categories, pages and products listed.
 
-    A summary is shown at the end, even if the scrape is interrupted.
+    A summary is shown at the end, even if the scrape is interrupted.  The scrape
+    stops if the retailer keeps refusing the requests, or if the format of its
+    responses seems to have changed.
     """
     levels = _parse_category_levels(category_levels)
     if categories and category_levels is not None:
@@ -187,6 +210,11 @@ def scrape_products(
     incomplete_pages: list[str] = []
     summary = scrape_summary.ProductsSummary(counts_before=repository.counts())
     progress = scrape_progress.ProductsProgress(count_pages_first)
+    fetcher = utils.get_fetcher(context, max_requests, max_duration)
+    sku_scraper = None
+    if skus:
+        summary.skus_fetch = scrape_summary.SkusSummary(num_products=0)
+        sku_scraper = _SkuScraper(repository, fetcher, summary.skus_fetch)
 
     def mark_listed(category_id: str):
         with utils.database_write(repository):
@@ -202,7 +230,7 @@ def scrape_products(
 
     try:
         inventory = triangle.ProductInventory(
-            utils.get_fetcher(context, max_requests, max_duration),
+            fetcher,
             category_levels_to_scrape=levels,
             dev_max_categories=dev_max_categories,
             dev_max_pages_per_category=dev_max_pages_per_category,
@@ -234,6 +262,10 @@ def scrape_products(
     # Products that could not be added, by code: a product can be listed in
     # several categories.
     failures: dict[str, str] = {}
+    # Products whose SKUs were looked for, a product being listed in several
+    # categories.
+    sku_checked_codes: set[str] = set()
+    abort_reason: str | None = None
     limit_reason: str | None = None
 
     # Print the summary even if interrupted.
@@ -244,8 +276,21 @@ def scrape_products(
                 summary.num_entries = index
                 progress.on_product(index, product)
                 with utils.database_write(repository):
-                    _add_product(repository, product, failures, summary)
+                    entry = _add_product(repository, product, failures, summary)
+
+                if (
+                    sku_scraper is not None
+                    and entry is not None
+                    and entry.code not in sku_checked_codes
+                    and repository.needs_sku_scrape(entry, skus_older_than)
+                ):
+                    sku_checked_codes.add(entry.code)
+                    progress.on_skus(entry.code, entry.name)
+                    sku_scraper.scrape(entry)
         outcome = "completed"
+    except triangle.ScrapeAbortedException as e:
+        outcome = "stopped"
+        abort_reason = _describe_abort(e)
     except fetch.BudgetExhaustedError as e:
         outcome = _LIMITED_OUTCOME
         limit_reason = str(e)
@@ -257,9 +302,14 @@ def scrape_products(
         _print_problems(
             f"Failed to add {len(failures)} product(s)", list(failures.values())
         )
+        if sku_scraper is not None:
+            sku_scraper.print_problems()
+
         _print_summary(repository, summary, outcome)
 
     _print_limit(limit_reason)
+    if abort_reason is not None:
+        utils.fail(abort_reason)
 
 
 def _print_limit(reason: str | None):
@@ -294,9 +344,9 @@ def _add_product(
     product: triangle.Product,
     failures: dict[str, str],
     summary: scrape_summary.ProductsSummary,
-):
+) -> storage._StorageProduct | None:
     """Add a product found when listing a category, as well as its SKU and price
-    if known.  Record in `failures` if it can't be added."""
+    if known.  Record in `failures` if it can't be added, and return None."""
     try:
         result = repository.add_product(
             product.code,
@@ -312,7 +362,7 @@ def _add_product(
         logger.warning(f"Failed to add product: {message}")
         failures[product.code] = message
         summary.add_failure(product)
-        return
+        return None
 
     summary.add_product(product, result)
 
@@ -321,7 +371,7 @@ def _add_product(
         summary.add_product_category(product.code, product.category_id, is_new)
 
     if product.sku is None:
-        return
+        return result.product
 
     sku_result = repository.add_sku(
         result.product, product.sku.code, product.sku.formatted_code
@@ -336,6 +386,8 @@ def _add_product(
             discard_equal=True,
         )
         summary.add_price(product, price_result)
+
+    return result.product
 
 
 def _print_problems(title: str, problems: list[str]):
@@ -387,6 +439,72 @@ def _check_known(kind: str, codes: list[str], known: set[str]):
         utils.fail(f"No {kind} in the database with code {', '.join(unknown)}")
 
 
+class _SkuScraper:
+    """Fetches the SKUs of products and records them."""
+
+    def __init__(
+        self,
+        repository: storage.ProductRepository,
+        fetcher: fetch.Fetcher,
+        summary: scrape_summary.SkusSummary,
+    ):
+        self._repository = repository
+        self._fetcher = fetcher
+        self._summary = summary
+        # Products which no longer exist, and those whose SKUs couldn't be got.
+        self.missing: list[str] = []
+        self.failures: list[str] = []
+
+    def scrape(self, product: storage._StorageProduct):
+        """Fetch and record the SKUs of `product`.
+
+        Raise ScrapeAbortedException or BudgetExhaustedError if the scrape can't
+        go on."""
+        summary = self._summary
+        inventory = triangle.SkusInventory(
+            self._fetcher, product.code, summary.requests
+        )
+        try:
+            skus = list(inventory)
+            logger.debug(f"Product {product.code} has the SKUs {skus}")
+            with utils.database_write(self._repository):
+                for sku in skus:
+                    result = self._repository.add_sku(
+                        product, sku.code, sku.formatted_code
+                    )
+                    summary.add_sku(sku.code, result)
+
+                self._repository.mark_skus_checked(product)
+
+            if skus:
+                summary.num_with_skus += 1
+            else:
+                summary.num_without_skus += 1
+        except triangle.NoSuchProductException:
+            with utils.database_write(self._repository):
+                self._repository.mark_skus_checked(product)
+
+            logger.debug(f"Product {product.code} no longer exists")
+            summary.num_missing_products += 1
+            self.missing.append(f"{product.code} {product.name}")
+        except triangle.UnknownProductErrorException as e:
+            with utils.database_write(self._repository):
+                self._repository.mark_skus_check_failed(product)
+
+            logger.warning(f"Failed to get the SKUs of {product.code}: {e}")
+            summary.num_failed_products += 1
+            self.failures.append(f"{product.code} {product.name}: {e}")
+
+    def print_problems(self):
+        _print_problems(
+            f"{len(self.missing)} product(s) no longer existing", self.missing
+        )
+        _print_problems(
+            f"Failed to get the SKUs of {len(self.failures)} product(s)",
+            self.failures,
+        )
+
+
 @cli.command(name="skus", cls=run_log.LoggedCommand, short_help="fetch product SKUs")
 def scrape_skus(
     context: typer.Context,
@@ -406,6 +524,9 @@ def scrape_skus(
 ):
     """
     Fetch product SKUs.
+
+    "ct scrape products" already does it for the products it lists.  Use this
+    command for the others, or for specific products.
 
     The SKUs of all the products are fetched, unless restricted to those whose
     codes are given as PRODUCTS (e.g. 1234567P).
@@ -445,8 +566,7 @@ def scrape_skus(
         counts_before=repository.counts(),
     )
     progress = scrape_progress.SkusProgress(count)
-    missing: list[str] = []
-    failures: list[str] = []
+    sku_scraper = _SkuScraper(repository, fetcher, summary)
     abort_reason: str | None = None
     limit_reason: str | None = None
 
@@ -456,40 +576,7 @@ def scrape_skus(
         with progress:
             for index, product in enumerate(products_query, start=1):
                 progress.on_product(index, product.code, product.name)
-                inventory = triangle.SkusInventory(
-                    fetcher, product.code, summary.requests
-                )
-                try:
-                    skus = list(inventory)
-                    logger.debug(f"Product {product.code} has the SKUs {skus}")
-                    with utils.database_write(repository):
-                        for sku in skus:
-                            result = repository.add_sku(
-                                product, sku.code, sku.formatted_code
-                            )
-                            summary.add_sku(sku.code, result)
-
-                        repository.mark_skus_checked(product)
-
-                    if skus:
-                        summary.num_with_skus += 1
-                    else:
-                        summary.num_without_skus += 1
-                except triangle.NoSuchProductException:
-                    with utils.database_write(repository):
-                        repository.mark_skus_checked(product)
-
-                    logger.debug(f"Product {product.code} no longer exists")
-                    summary.num_missing_products += 1
-                    missing.append(f"{product.code} {product.name}")
-                except triangle.UnknownProductErrorException as e:
-                    with utils.database_write(repository):
-                        repository.mark_skus_check_failed(product)
-
-                    logger.warning(f"Failed to get the SKUs of {product.code}: {e}")
-                    summary.num_failed_products += 1
-                    failures.append(f"{product.code} {product.name}: {e}")
-
+                sku_scraper.scrape(product)
                 progress.on_product_done()
         outcome = "completed"
     except triangle.ScrapeAbortedException as e:
@@ -502,10 +589,7 @@ def scrape_skus(
         outcome = "interrupted"
         raise
     finally:
-        _print_problems(f"{len(missing)} product(s) no longer existing", missing)
-        _print_problems(
-            f"Failed to get the SKUs of {len(failures)} product(s)", failures
-        )
+        sku_scraper.print_problems()
         _print_summary(repository, summary, outcome)
 
     _print_limit(limit_reason)
