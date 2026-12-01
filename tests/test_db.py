@@ -1,5 +1,6 @@
 import decimal
 import pathlib
+import shlex
 import sqlite3
 
 import pytest
@@ -110,3 +111,65 @@ def test_unusable_database(tmp_path: pathlib.Path, contents: bytes | None):
     assert result.exit_code == 1
     assert result.output.startswith("Error: ")
     assert path.exists() == (contents is not None)
+
+
+@pytest.mark.parametrize(
+    "arguments, indexes, total",
+    [
+        ({"where": '"index" > 3'}, [4, 5], 2),
+        ({"where": "code = '0000001P' OR code = '0000003P'"}, [2, 4], 2),
+        # Not mistaken for query parameters, comments nor format strings.
+        ({"where": "name != ' :x %s' -- all"}, [1, 2, 3, 4, 5], 5),
+        ({"order_by": "code DESC -- reversed"}, [5, 4, 3, 2, 1], 5),
+        # The primary key orders the equal rows.
+        ({"order_by": "url"}, [1, 2, 3, 4, 5], 5),
+        ({"where": '"index" > 1', "order_by": "code DESC", "limit": 2}, [5, 4], 4),
+        (
+            {"order_by": "code DESC", "limit": 2, "from_end": True},
+            [2, 1],
+            5,
+        ),
+    ],
+)
+def test_read_query(db_path: str, arguments: dict, indexes: list[int], total: int):
+    data = storage.DatabaseReader(db_path).read("products_static", **arguments)
+
+    assert [row[0] for row in data.rows] == indexes
+    assert data.total == total
+
+
+@pytest.mark.parametrize(
+    "option, value, error",
+    [
+        ("--where", "nope = 1", "no such column: nope"),
+        ("--where", "1; DELETE FROM skus", "syntax error"),
+        ("--where", "code = ?", "bindings"),
+        ("--order-by", "nope", "no such column: nope"),
+        ("--order-by", "code; DELETE FROM skus", "Error: "),
+    ],
+)
+def test_invalid_query(db_path: str, option: str, value: str, error: str):
+    args = ["db", "products", "--db-path", db_path, option, value]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 1, result.output
+    assert error in result.output
+    assert storage.DatabaseReader(db_path).count("skus") == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["products", "skus", "samples", "categories", "product-categories"],
+)
+def test_help_example(db_path: str, command: str):
+    """The example in the help of each command works."""
+    args = ["db", command, "--help"]
+    output = CliRunner().invoke(cli, args).output
+    example = output.split(f"ct db {command} ", 1)[1].split("\n")[0]
+
+    result = CliRunner().invoke(
+        cli, ["db", command, "--db-path", db_path, *shlex.split(example)]
+    )
+
+    assert result.exit_code == 0, result.output

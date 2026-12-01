@@ -66,9 +66,9 @@ class TableRows:
     columns: list[TableColumn]
     # The values, as stored, in the order of `columns`.
     rows: list[tuple[object, ...]]
-    # Position of the first of these rows in the table, starting at 0.
+    # Position of the first of these rows among those queried, starting at 0.
     first_row: int
-    # Number of rows of the whole table.
+    # Number of rows queried, shown or not.
     total: int
 
 
@@ -431,6 +431,10 @@ class DatabaseCreationException(Exception):
 
     def __init__(self, msg: str):
         super().__init__(f"Failed to create database: {msg}")
+
+
+class DatabaseQueryException(Exception):
+    """Raised when SQLite rejects a query."""
 
 
 class DatabaseUpgradeException(Exception):
@@ -1109,6 +1113,16 @@ DATA_TABLES = tuple(
 )
 
 
+def _where_clause(where: str | None) -> str:
+    # On its own line, in case it ends with a comment.
+    return "" if where is None else f" WHERE ({where}\n)"
+
+
+def column_names(table_name: str) -> list[str]:
+    """Return the names of the columns of a table of DATA_TABLES."""
+    return [column.name for column in _Base.metadata.tables[table_name].columns]
+
+
 class DatabaseReader:
     """Read the tables of a database, as stored, without ever modifying it."""
 
@@ -1138,13 +1152,13 @@ class DatabaseReader:
                 f"got {', '.join(map(str, revs)) or 'none'}"
             )
 
-    def count(self, table_name: str) -> int:
-        """Return the number of rows of a table of DATA_TABLES."""
-        query = sqlalchemy.select(func.count()).select_from(
-            sqlalchemy.table(table_name)
-        )
-        with self._engine.connect() as connection:
-            return connection.execute(query).scalar_one()
+    def count(self, table_name: str, where: str | None = None) -> int:
+        """Return the number of rows of a table of DATA_TABLES, or of those
+        matching the SQL expression `where`.
+
+        Raise DatabaseQueryException if SQLite rejects it."""
+        query = f'SELECT count(*) FROM "{table_name}"{_where_clause(where)}'
+        return self._query(query)[0][0]
 
     def read(
         self,
@@ -1152,14 +1166,20 @@ class DatabaseReader:
         limit: int = 0,
         offset: int = 0,
         from_end: bool = False,
+        where: str | None = None,
+        order_by: str | None = None,
     ) -> TableRows:
-        """Return rows of a table of DATA_TABLES, in primary key order.
+        """Return rows of a table of DATA_TABLES.
 
-        Skip `offset` rows, then return at most `limit` of them, or all if it is
-        0.  If `from_end` is True, count both from the end of the table."""
+        Only consider those matching the SQL expression `where`, if given.  Order
+        them by the terms of the SQL "ORDER BY" clause `order_by`, if given, then
+        by primary key.  Skip `offset` rows, then return at most `limit` of them,
+        or all if it is 0.  If `from_end` is True, count both from the end.
+
+        Raise DatabaseQueryException if SQLite rejects `where` or `order_by`."""
         table = _Base.metadata.tables[table_name]
         columns = list(table.columns)
-        total = self.count(table_name)
+        total = self.count(table_name, where)
 
         num_rows = max(total - offset, 0)
         if limit != 0:
@@ -1167,16 +1187,18 @@ class DatabaseReader:
         first_row = total - offset - num_rows if from_end else offset
         first_row = max(first_row, 0)
 
-        # Columns without a type, so that the values are not converted.
+        order = [f'"{c.name}"' for c in table.primary_key]
+        if order_by is not None:
+            # On its own line, in case it ends with a comment.
+            order.insert(0, f"{order_by}\n")
+
+        # Plain SQL, so that the values are not converted.
+        names = ", ".join(f'"{c.name}"' for c in columns)
         query = (
-            sqlalchemy.select(*(sqlalchemy.column(c.name) for c in columns))
-            .select_from(sqlalchemy.table(table_name))
-            .order_by(*(sqlalchemy.column(c.name) for c in table.primary_key))
-            .limit(num_rows)
-            .offset(first_row)
+            f'SELECT {names} FROM "{table_name}"{_where_clause(where)} '
+            f"ORDER BY {', '.join(order)} LIMIT ? OFFSET ?"
         )
-        with self._engine.connect() as connection:
-            rows = [tuple(row) for row in connection.execute(query)]
+        rows = self._query(query, (num_rows, first_row))
 
         return TableRows(
             columns=[
@@ -1189,3 +1211,13 @@ class DatabaseReader:
             first_row=first_row,
             total=total,
         )
+
+    def _query(
+        self, query: str, parameters: tuple[object, ...] = ()
+    ) -> list[tuple[Any, ...]]:
+        try:
+            with self._engine.connect() as connection:
+                result = connection.exec_driver_sql(query, parameters)
+                return [tuple(row) for row in result]
+        except sqlalchemy.exc.DBAPIError as e:
+            raise DatabaseQueryException(str(e.orig)) from e
