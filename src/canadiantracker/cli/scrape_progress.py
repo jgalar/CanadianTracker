@@ -12,9 +12,7 @@ import rich.text
 import typer
 
 from canadiantracker import triangle
-from canadiantracker.cli import console
-
-logger = logging.getLogger(__name__)
+from canadiantracker.cli import console, run_log
 
 
 class _Progress(rich.progress.Progress):
@@ -33,7 +31,7 @@ class _ScrapeProgress:
     If stderr is a terminal, show progress bars there.
 
     Also print a line for each step of the scrape.  If a bar is shown on the same
-    terminal, only do it when debugging."""
+    terminal, only do it when debugging.  The run log gets them all."""
 
     def __init__(self):
         show_bars = console.stderr.is_interactive
@@ -61,9 +59,10 @@ class _ScrapeProgress:
         self._progress.stop()
 
     def _line(self, line: str):
+        run_log.transcript.debug(line)
         if self._print_lines:
             typer.echo(line)
-        elif logger.isEnabledFor(logging.DEBUG):
+        elif logging.getLogger().isEnabledFor(logging.DEBUG):
             console.stderr.print(line, markup=False, highlight=False, soft_wrap=True)
 
 

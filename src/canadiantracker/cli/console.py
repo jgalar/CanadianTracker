@@ -25,12 +25,16 @@ def configure_logging(debug: bool, log_file: str | None):
         # The database upgrades log the migrations in a more concise way.
         logging.getLogger("alembic").setLevel(logging.WARNING)
 
-    if log_file is None and stderr.is_terminal:
-        logging.basicConfig(
-            level=level,
-            format="%(message)s",
-            datefmt="[%X]",
-            handlers=[rich.logging.RichHandler(console=stderr)],
-        )
+    handler: logging.Handler
+    if log_file is not None:
+        handler = logging.FileHandler(log_file)
+    elif stderr.is_terminal:
+        handler = rich.logging.RichHandler(console=stderr)
+        handler.setFormatter(logging.Formatter("%(message)s", datefmt="[%X]"))
     else:
-        logging.basicConfig(level=level, filename=log_file)
+        handler = logging.StreamHandler()
+
+    # Set the level on the handler too: a run log makes the loggers let through
+    # more detailed messages.
+    handler.setLevel(level)
+    logging.basicConfig(level=level, handlers=[handler])

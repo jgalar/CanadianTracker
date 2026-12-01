@@ -12,17 +12,19 @@ import sqlalchemy.exc
 import typer
 
 from canadiantracker import fetch, storage
+from canadiantracker.cli import run_log
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class FetchOptions:
-    """The command line options related to fetching."""
+    """The global command line options."""
 
     backend: str
     chromium_profile: str
     request_interval: float
+    run_log: bool = True
 
 
 DEFAULT_DB_PATH = "inventory.sqlite"
@@ -40,6 +42,7 @@ DbPathOption = Annotated[
 
 def fail(message: str) -> NoReturn:
     """Print the error `message` and exit with a failure status."""
+    run_log.transcript.error(message)
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(1)
 
@@ -146,6 +149,15 @@ def get_product_repository_from_sqlite_file_check_version(
         _fail_database_not_found(e)
     except storage.InvalidDatabaseRevisionException as e:
         _fail_invalid_revision(e)
+
+
+def start_run_log(context: typer.Context, db_path: str, name: str):
+    """Start the log of a run, unless disabled on the command line.  See
+    run_log.start()."""
+    options = context.find_object(FetchOptions)
+    assert options is not None
+    if options.run_log:
+        run_log.start(context, db_path, name)
 
 
 def lock_database(context: typer.Context, path: str):
