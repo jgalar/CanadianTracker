@@ -627,12 +627,11 @@ def test_products_recently_listed(
 @pytest.mark.parametrize(
     "selection, expected",
     [
-        (["--skus", "0000001"], {"0000001"}),
-        (["--products", "0000002P"], {"0000002", "0000003"}),
-        (["--skus", "0000001, 0000002", "--products", "0000002P"], None),
+        (["0000001"], {"0000001"}),
+        (["0000002P"], {"0000002", "0000003"}),
+        (["0000001", "0000002", "0000002P"], None),
         # Nothing selected, rather than everything.
-        (["--skus", ""], set()),
-        (["--products", "0000003P"], set()),
+        (["0000003P"], set()),
     ],
 )
 def test_prices_selection(
@@ -674,9 +673,10 @@ def test_prices_selection(
 @pytest.mark.parametrize(
     "command, selection, message",
     [
-        ("prices", ["--skus", "0000001,9999999"], "No SKU in the database"),
-        ("prices", ["--products", "9999999P"], "No product in the database"),
-        ("prices", ["--products", "bad"], "Wrong format"),
+        ("prices", ["0000001", "9999999"], "No SKU in the database"),
+        ("prices", ["9999999P"], "No product in the database"),
+        ("prices", ["badP"], "Wrong format"),
+        ("prices", ["bad"], "No SKU in the database"),
         ("skus", ["9999999P"], "No product in the database"),
         ("skus", ["0000001P", "bad"], "Wrong format"),
     ],
