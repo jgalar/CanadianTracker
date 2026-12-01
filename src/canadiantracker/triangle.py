@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import decimal
 import logging
 import re
 import time
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Callable, Generator, Tuple
 
 from canadiantracker import tjson
@@ -476,6 +477,7 @@ class ProductInventory(Iterable):
         stats: ListingStats | None = None,
         skipped_category_ids: Collection[str] = (),
         on_category_listed: Callable[[str], None] | None = None,
+        category_listing_times: Mapping[str, datetime.datetime] | None = None,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -509,6 +511,11 @@ class ProductInventory(Iterable):
         products have been yielded, if none of its pages was left out or
         incomplete.
 
+        The categories are scraped in the order of the category tree.  If
+        `category_listing_times` is given, holding when categories were last
+        listed by ID, scrape those absent from it first, then those listed the
+        longest ago.
+
         If `stats` is given, keep it up to date."""
         self._stats = stats if stats is not None else ListingStats()
         self._fetcher = fetcher
@@ -520,6 +527,7 @@ class ProductInventory(Iterable):
         self._dev_max_categories = dev_max_categories
         self._skipped_category_ids = skipped_category_ids
         self._on_category_listed = on_category_listed
+        self._category_listing_times = category_listing_times or {}
         # The Triangle product listing API seems to have an internal limit
         # that prevents listing more than ~10,000 items. To work around this,
         # we list products by category.
@@ -641,6 +649,12 @@ class ProductInventory(Iterable):
             if cat.id not in self._skipped_category_ids
         ]
         self._stats.num_skipped_categories = num_selected - len(categories)
+        # The sort is stable: the tree order remains among equals.
+        categories.sort(
+            key=lambda c: self._category_listing_times.get(
+                c[0].id, datetime.datetime.min
+            )
+        )
         if self._dev_max_categories != 0:
             categories = categories[: self._dev_max_categories]
 

@@ -702,7 +702,8 @@ class ProductRepository:
         self, older_than: int = 0
     ) -> orm.Query[_StorageProduct]:
         """Products whose SKUs are not known to be all present: all of them,
-        except single-SKU products that have a SKU.
+        except single-SKU products that have a SKU.  They come in the order of
+        oldest_checked_first().
 
         Unless `older_than` is 0, leave out those whose SKUs were checked in the
         last `older_than` calendar days, today included."""
@@ -712,6 +713,7 @@ class ProductRepository:
                 ~_StorageProduct.skus.any(),
             )
         )
+        query = self.oldest_checked_first(query)
         if older_than == 0:
             return query
 
@@ -722,6 +724,15 @@ class ProductRepository:
             )
         )
 
+    def oldest_checked_first(
+        self, query: orm.Query[_StorageProduct]
+    ) -> orm.Query[_StorageProduct]:
+        """Order a query of products by when their SKUs were checked, those never
+        checked first, then the longest ago first."""
+        return query.order_by(
+            _StorageProduct.skus_checked.asc().nulls_first(), _StorageProduct.index
+        )
+
     def mark_skus_checked(self, product: _StorageProduct):
         """Record that the SKUs of `product` were just checked."""
         product.skus_checked = datetime.datetime.now()
@@ -729,12 +740,13 @@ class ProductRepository:
     def skus_needing_price_scrape(self, older_than: int) -> orm.Query[_StorageSku]:
         """SKUs without a price sample from the last `older_than` calendar days,
         today included, and whose price was not checked during those days.  With
-        0, all SKUs."""
+        0, all SKUs.  They come in the order of _oldest_price_first()."""
+        query = self._oldest_price_first(self.skus)
         if older_than == 0:
-            return self.skus
+            return query
 
         cutoff = _start_of_recent(older_than)
-        return self.skus.filter(
+        return query.filter(
             ~_StorageSku.samples.any(_StorageProductSample.sample_time >= cutoff),
             sqlalchemy.or_(
                 _StorageSku.price_checked.is_(None),
@@ -746,13 +758,31 @@ class ProductRepository:
         self, sku_codes: Collection[str], product_codes: Collection[str]
     ) -> orm.Query[_StorageSku]:
         """The SKUs having one of `sku_codes`, as well as those of the products
-        having one of `product_codes`."""
-        return self.skus.filter(
+        having one of `product_codes`, in the order of _oldest_price_first()."""
+        return self._oldest_price_first(self.skus).filter(
             sqlalchemy.or_(
                 _StorageSku.code.in_(sku_codes),
                 _StorageSku.product.has(_StorageProduct.code.in_(product_codes)),
             )
         )
+
+    def _oldest_price_first(
+        self, query: orm.Query[_StorageSku]
+    ) -> orm.Query[_StorageSku]:
+        """Order a query of SKUs by when their price was last obtained or checked,
+        those without either first, then the longest ago first."""
+        # Listing the products gives samples without marking the SKUs as checked.
+        last_sample = (
+            sqlalchemy.select(func.max(_StorageProductSample.sample_time))
+            .where(_StorageProductSample.sku_index == _StorageSku.index)
+            .scalar_subquery()
+        )
+        checked = _StorageSku.price_checked
+        # The max() of SQLite is null if either argument is.
+        latest = func.max(
+            func.coalesce(checked, last_sample), func.coalesce(last_sample, checked)
+        )
+        return query.order_by(latest.asc().nulls_first(), _StorageSku.index)
 
     def mark_prices_checked(self, sku_codes: Collection[str]):
         """Record that the price of the SKUs `sku_codes` was just checked."""
@@ -966,6 +996,14 @@ class ProductRepository:
             _StorageCategory.last_listed >= _start_of_recent(num_days)
         )
         return {category.id for category in recent}
+
+    def category_listing_times(self) -> dict[str, datetime.datetime]:
+        """Return when the categories ever listed completely were last, by ID."""
+        return {
+            category.id: category.last_listed
+            for category in self.categories
+            if category.last_listed is not None
+        }
 
     def mark_category_listed(self, category_id: str):
         """Record that the products of a known category were just listed."""
