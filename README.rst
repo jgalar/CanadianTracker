@@ -142,10 +142,12 @@ their codes with ``--skus``, or the codes of their products with
 
   $ poetry run ct scrape prices --skus 1234567,7654321 --products 1234567P
 
-The three scrapes process first what was never checked, then what was checked
-the longest ago: categories by their last complete listing, products by the last
-check of their SKUs, and SKUs by their latest price or price check.  A scrape
-stopped early therefore leaves the most recently checked for the next one.
+The three scrapes process first what was never attempted, then what was
+attempted the longest ago: categories by their last listing, products by the last
+check of their SKUs, and SKUs by their latest price or price check.  Failures
+count as attempts, so that what keeps failing doesn't stay at the front, but
+``--older-than`` only skips successes.  A scrape stopped early therefore leaves
+the most recently attempted for the next one.
 
 ``--max-requests`` and ``--max-duration`` (in minutes) limit a scrape, which
 then ends successfully with its summary once either is reached:

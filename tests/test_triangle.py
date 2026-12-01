@@ -325,7 +325,7 @@ def test_oldest_listed_first(monkeypatch: pytest.MonkeyPatch):
     inventory = triangle.ProductInventory(
         fetch.CurlFetcher(),
         None,
-        category_listing_times={
+        category_attempt_times={
             "A": datetime.datetime(2026, 1, 2),
             "D": datetime.datetime(2026, 1, 1),
         },

@@ -12,7 +12,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import alembic.command
 import alembic.config
@@ -171,6 +171,8 @@ class _StorageProduct(_Base):
     # Last time the retailer told which SKUs the product has, if any, or that it
     # doesn't exist.
     skus_checked: Mapped[datetime.datetime | None]
+    # Last time getting that information failed.
+    skus_check_failed: Mapped[datetime.datetime | None]
 
     skus: Mapped[list[_StorageSku]] = relationship(back_populates="product")
     category_links: Mapped[list[_StorageProductCategory]] = relationship(
@@ -217,6 +219,8 @@ class _StorageSku(_Base):
     # Last time the retailer was asked for the price and answered, even without
     # giving one.
     price_checked: Mapped[datetime.datetime | None]
+    # Last time asking for the price failed.
+    price_check_failed: Mapped[datetime.datetime | None]
 
     product: Mapped[_StorageProduct] = relationship(back_populates="skus")
 
@@ -365,6 +369,8 @@ class _StorageCategory(_Base):
     last_seen: Mapped[datetime.datetime]
     # Last time all the pages of its products were obtained, complete.
     last_listed: Mapped[datetime.datetime | None]
+    # Last time listing all of its pages left some incomplete.
+    listing_failed: Mapped[datetime.datetime | None]
 
     parent: Mapped[_StorageCategory | None] = relationship(remote_side=[index])
 
@@ -584,6 +590,16 @@ def upgrade_database(path: str) -> bool:
     return True
 
 
+def _latest(
+    *times: sqlalchemy.SQLColumnExpression[datetime.datetime | None],
+) -> sqlalchemy.ColumnElement[Any]:
+    """The latest of some times, to order by.  Those all null come first."""
+    # The max() of SQLite is null if any argument is.  The times are stored as
+    # text, which the empty string precedes.
+    never = sqlalchemy.literal_column("''", sqlalchemy.String)
+    return func.max(*(func.coalesce(t, never) for t in times))
+
+
 def _start_of_recent(num_days: int) -> datetime.datetime:
     """Return the start of the last `num_days` calendar days, today included."""
     # Count whole days, so that running at about the same time every day with a
@@ -595,7 +611,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "f5a3c0d91b7e"
+    ALEMBIC_REVISION = "a7c4e2d91f08"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
 
@@ -703,7 +719,7 @@ class ProductRepository:
     ) -> orm.Query[_StorageProduct]:
         """Products whose SKUs are not known to be all present: all of them,
         except single-SKU products that have a SKU.  They come in the order of
-        oldest_checked_first().
+        oldest_attempted_first().
 
         Unless `older_than` is 0, leave out those whose SKUs were checked in the
         last `older_than` calendar days, today included."""
@@ -713,7 +729,7 @@ class ProductRepository:
                 ~_StorageProduct.skus.any(),
             )
         )
-        query = self.oldest_checked_first(query)
+        query = self.oldest_attempted_first(query)
         if older_than == 0:
             return query
 
@@ -724,24 +740,30 @@ class ProductRepository:
             )
         )
 
-    def oldest_checked_first(
+    def oldest_attempted_first(
         self, query: orm.Query[_StorageProduct]
     ) -> orm.Query[_StorageProduct]:
-        """Order a query of products by when their SKUs were checked, those never
-        checked first, then the longest ago first."""
-        return query.order_by(
-            _StorageProduct.skus_checked.asc().nulls_first(), _StorageProduct.index
+        """Order a query of products by when checking their SKUs was last
+        attempted, successfully or not: those never attempted first, then the
+        longest ago first."""
+        latest = _latest(
+            _StorageProduct.skus_checked, _StorageProduct.skus_check_failed
         )
+        return query.order_by(latest, _StorageProduct.index)
 
     def mark_skus_checked(self, product: _StorageProduct):
         """Record that the SKUs of `product` were just checked."""
         product.skus_checked = datetime.datetime.now()
 
+    def mark_skus_check_failed(self, product: _StorageProduct):
+        """Record that checking the SKUs of `product` just failed."""
+        product.skus_check_failed = datetime.datetime.now()
+
     def skus_needing_price_scrape(self, older_than: int) -> orm.Query[_StorageSku]:
         """SKUs without a price sample from the last `older_than` calendar days,
         today included, and whose price was not checked during those days.  With
-        0, all SKUs.  They come in the order of _oldest_price_first()."""
-        query = self._oldest_price_first(self.skus)
+        0, all SKUs.  They come in the order of _oldest_price_attempt_first()."""
+        query = self._oldest_price_attempt_first(self.skus)
         if older_than == 0:
             return query
 
@@ -758,37 +780,42 @@ class ProductRepository:
         self, sku_codes: Collection[str], product_codes: Collection[str]
     ) -> orm.Query[_StorageSku]:
         """The SKUs having one of `sku_codes`, as well as those of the products
-        having one of `product_codes`, in the order of _oldest_price_first()."""
-        return self._oldest_price_first(self.skus).filter(
+        having one of `product_codes`, in the order of _oldest_price_attempt_first()."""
+        return self._oldest_price_attempt_first(self.skus).filter(
             sqlalchemy.or_(
                 _StorageSku.code.in_(sku_codes),
                 _StorageSku.product.has(_StorageProduct.code.in_(product_codes)),
             )
         )
 
-    def _oldest_price_first(
+    def _oldest_price_attempt_first(
         self, query: orm.Query[_StorageSku]
     ) -> orm.Query[_StorageSku]:
-        """Order a query of SKUs by when their price was last obtained or checked,
-        those without either first, then the longest ago first."""
+        """Order a query of SKUs by when getting their price was last attempted,
+        successfully or not: those never attempted first, then the longest ago
+        first."""
         # Listing the products gives samples without marking the SKUs as checked.
         last_sample = (
             sqlalchemy.select(func.max(_StorageProductSample.sample_time))
             .where(_StorageProductSample.sku_index == _StorageSku.index)
             .scalar_subquery()
         )
-        checked = _StorageSku.price_checked
-        # The max() of SQLite is null if either argument is.
-        latest = func.max(
-            func.coalesce(checked, last_sample), func.coalesce(last_sample, checked)
+        latest = _latest(
+            _StorageSku.price_checked, _StorageSku.price_check_failed, last_sample
         )
-        return query.order_by(latest.asc().nulls_first(), _StorageSku.index)
+        return query.order_by(latest, _StorageSku.index)
 
     def mark_prices_checked(self, sku_codes: Collection[str]):
         """Record that the price of the SKUs `sku_codes` was just checked."""
         now = datetime.datetime.now()
         for sku in self.skus.filter(_StorageSku.code.in_(sku_codes)):
             sku.price_checked = now
+
+    def mark_price_checks_failed(self, sku_codes: Collection[str]):
+        """Record that getting the price of the SKUs `sku_codes` just failed."""
+        now = datetime.datetime.now()
+        for sku in self.skus.filter(_StorageSku.code.in_(sku_codes)):
+            sku.price_check_failed = now
 
     def get_product_by_code(self, product_code: str) -> _StorageProduct | None:
         _validate_product_code_format(product_code)
@@ -997,18 +1024,27 @@ class ProductRepository:
         )
         return {category.id for category in recent}
 
-    def category_listing_times(self) -> dict[str, datetime.datetime]:
-        """Return when the categories ever listed completely were last, by ID."""
-        return {
-            category.id: category.last_listed
-            for category in self.categories
-            if category.last_listed is not None
-        }
+    def category_attempt_times(self) -> dict[str, datetime.datetime]:
+        """Return when listing each category was last attempted, successfully or
+        not, by ID.  Those never attempted are left out."""
+        result = {}
+        for category in self.categories:
+            times = [category.last_listed, category.listing_failed]
+            known = [t for t in times if t is not None]
+            if known:
+                result[category.id] = max(known)
+
+        return result
 
     def mark_category_listed(self, category_id: str):
         """Record that the products of a known category were just listed."""
         category = self.categories.filter_by(id=category_id).one()
         category.last_listed = datetime.datetime.now()
+
+    def mark_category_listing_failed(self, category_id: str):
+        """Record that listing the products of a known category just failed."""
+        category = self.categories.filter_by(id=category_id).one()
+        category.listing_failed = datetime.datetime.now()
 
     def delete_sample(self, sample: _StorageProductSample):
         self._session.delete(sample)

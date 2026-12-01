@@ -134,8 +134,8 @@ def scrape_products(
 
     Products are listed from all categories, unless restricted to either those
     selected by CATEGORIES, or those of the levels selected with
-    --category-levels.  Those never completely listed come first, then those
-    listed the longest ago.
+    --category-levels.  Those never attempted come first, then those whose
+    listing was attempted the longest ago.
 
     Each of CATEGORIES is one of the following, ID being a category ID as shown
     by "ct api categories".  Quote those containing "*" to protect them from the
@@ -186,6 +186,10 @@ def scrape_products(
         with utils.database_write(repository):
             repository.mark_category_listed(category_id)
 
+    def mark_listing_failed(category_id: str):
+        with utils.database_write(repository):
+            repository.mark_category_listing_failed(category_id)
+
     try:
         inventory = triangle.ProductInventory(
             utils.get_fetcher(context, max_requests, max_duration),
@@ -199,7 +203,8 @@ def scrape_products(
             stats=summary.listing,
             skipped_category_ids=repository.recently_listed_category_ids(older_than),
             on_category_listed=mark_listed,
-            category_listing_times=repository.category_listing_times(),
+            category_attempt_times=repository.category_attempt_times(),
+            on_category_failed=mark_listing_failed,
             count_pages_first=count_pages_first,
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
@@ -405,8 +410,8 @@ def scrape_skus(
 
     Single-SKU products whose SKU is already known are skipped, as well as
     products checked recently (see --older-than).  The products selected with
-    --products are all processed.  Those never checked come first, then those
-    checked the longest ago.
+    --products are all processed.  Those never attempted come first, then those
+    attempted the longest ago.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the products
     processed.
@@ -426,7 +431,7 @@ def scrape_skus(
         count = products_query.count()
         num_skipped = repository.products_needing_sku_scrape().count() - count
     else:
-        products_query = repository.oldest_checked_first(
+        products_query = repository.oldest_attempted_first(
             repository.products(codes=_known_product_codes(repository, products))
         )
         count = products_query.count()
@@ -474,6 +479,9 @@ def scrape_skus(
                     summary.num_missing_products += 1
                     missing.append(f"{product.code} {product.name}")
                 except triangle.UnknownProductErrorException as e:
+                    with utils.database_write(repository):
+                        repository.mark_skus_check_failed(product)
+
                     summary.num_failed_products += 1
                     failures.append(f"{product.code} {product.name}: {e}")
 
@@ -540,8 +548,8 @@ def scrape_prices(
 
     The prices of all the SKUs are fetched, except of those checked recently (see
     --older-than).  With --skus or --products, only the selected SKUs are
-    processed, all of them.  Those without a price nor a check come first, then
-    those having the oldest latest one.
+    processed, all of them.  Those never attempted come first, then those
+    attempted the longest ago.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the prices
     obtained.
@@ -590,6 +598,9 @@ def scrape_prices(
         summary.num_checked += len(codes)
 
     def add_failure(codes: Sequence[str], reason: str):
+        with utils.database_write(repository):
+            repository.mark_price_checks_failed(codes)
+
         summary.num_failed += len(codes)
         failures.append(f"{reason}: {', '.join(codes)}")
 

@@ -325,6 +325,10 @@ def test_skus_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     ):
         assert f"  {line}\n" in result.output
 
+    repository = storage.ProductRepository(db_path)
+    failed = [p.code for p in repository.products() if p.skus_check_failed]
+    assert failed == ["0000004P"]
+
 
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_skus_stopped(
@@ -552,6 +556,7 @@ def test_prices_failed_request(monkeypatch: pytest.MonkeyPatch, tmp_path: pathli
     assert result.exit_code == 0, result.output
     repository = storage.ProductRepository(db_path)
     assert repository.skus_needing_price_scrape(1).count() == 1
+    assert repository.skus.one().price_check_failed
 
 
 @pytest.mark.parametrize(
@@ -604,6 +609,11 @@ def test_products_recently_listed(
     result = CliRunner().invoke(cli, [*args, "--older-than", "1"])
     assert result.exit_code == 0, result.output
     complete = not incomplete and not dev_limit
+    repository = storage.ProductRepository(db_path)
+    failed = {c.id for c in repository.categories if c.listing_failed}
+    # Leaving pages out is not a failure.
+    assert failed == ({"B"} if incomplete and not dev_limit else set())
+    del repository
     assert set(requested) == (set() if complete else {"B"})
     skipped = 2 if complete else 1
     assert f"Categories skipped as recently listed: {skipped}\n" in result.output
