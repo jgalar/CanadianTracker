@@ -109,7 +109,8 @@ def scrape_products(
 
     Products are listed from all categories, unless restricted to either those
     selected by CATEGORIES, or those of the levels selected with
-    --category-levels.
+    --category-levels.  Those never completely listed come first, then those
+    listed the longest ago.
 
     Each of CATEGORIES is one of the following, ID being a category ID as shown
     by "ct api categories".  Quote those containing "*" to protect them from the
@@ -169,6 +170,7 @@ def scrape_products(
             stats=summary.listing,
             skipped_category_ids=repository.recently_listed_category_ids(older_than),
             on_category_listed=mark_listed,
+            category_listing_times=repository.category_listing_times(),
             on_incomplete_page=lambda name, page, num_pages, num_products: (
                 incomplete_pages.append(
                     f"category {name}, page {page}/{num_pages}: "
@@ -359,7 +361,8 @@ def scrape_skus(
 
     Single-SKU products whose SKU is already known are skipped, as well as
     products checked recently (see --older-than).  The products selected with
-    --products are all processed.
+    --products are all processed.  Those never checked come first, then those
+    checked the longest ago.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the products
     processed.
@@ -378,8 +381,8 @@ def scrape_skus(
         count = products_query.count()
         num_skipped = repository.products_needing_sku_scrape().count() - count
     else:
-        products_query = repository.products(
-            codes=_known_product_codes(repository, products)
+        products_query = repository.oldest_checked_first(
+            repository.products(codes=_known_product_codes(repository, products))
         )
         count = products_query.count()
 
@@ -485,7 +488,8 @@ def scrape_prices(
 
     The prices of all the SKUs are fetched, except of those checked recently (see
     --older-than).  With --skus or --products, only the selected SKUs are
-    processed, all of them.
+    processed, all of them.  Those without a price nor a check come first, then
+    those having the oldest latest one.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the prices
     obtained.

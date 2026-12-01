@@ -1,3 +1,4 @@
+import datetime
 import decimal
 import json
 import re
@@ -317,3 +318,17 @@ def test_listing_objection(monkeypatch: pytest.MonkeyPatch):
     assert not statuses
     assert stats.num_error_responses == 2
     assert stats.num_categories_listed == 1
+
+
+def test_oldest_listed_first(monkeypatch: pytest.MonkeyPatch):
+    listed = _fake_api(monkeypatch)
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_listing_times={
+            "A": datetime.datetime(2026, 1, 2),
+            "D": datetime.datetime(2026, 1, 1),
+        },
+    )
+    list(inventory)
+    assert listed == ["B", "C", "D", "A"]

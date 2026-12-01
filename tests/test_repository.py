@@ -471,3 +471,44 @@ def test_upgrade_compaction_failure(
     assert "Failed to compact the database: disk is full" in caplog.text
     monkeypatch.undo()
     assert storage.DatabaseReader(path).count("samples") == 0
+
+
+def test_products_oldest_checked_first(repository: storage.ProductRepository):
+    now = datetime.datetime.now()
+    # Days since the SKUs of each product were checked, None for never.
+    for index, age in enumerate([1, None, 5, None, 3], start=1):
+        product = repository.add_product(f"{index:07}P", "Hello", False, "/foo").product
+        if age is not None:
+            product.skus_checked = now - datetime.timedelta(days=age)
+
+    codes = [p.code[6] for p in repository.products_needing_sku_scrape()]
+    assert codes == ["2", "4", "3", "5", "1"]
+
+
+@pytest.mark.parametrize("older_than", [0, 1])
+def test_skus_oldest_price_first(
+    repository: storage.ProductRepository, older_than: int
+):
+    now = datetime.datetime.now()
+    product = repository.add_product("1234567P", "Hello", False, "/foo").product
+    # Days since the price check and since the sample of each SKU.
+    ages = [(2, None), (None, None), (9, 3), (4, 8), (None, 6), (7, None)]
+    for index, (checked, sampled) in enumerate(ages, start=1):
+        code = f"000000{index}"
+        repository.add_sku(product, code, None)
+        sku = repository.get_sku_by_code(code)
+        assert sku
+        if checked is not None:
+            sku.price_checked = now - datetime.timedelta(days=checked)
+
+        if sampled is not None:
+            repository.add_product_price_sample(
+                code, decimal.Decimal(1), False, discard_equal=False
+            )
+            sku.samples[-1].sample_time = now - datetime.timedelta(days=sampled)
+
+    expected = ["2", "6", "5", "4", "3", "1"]
+    codes = [s.code[6] for s in repository.skus_needing_price_scrape(older_than)]
+    assert codes == expected
+    codes = [s.code[6] for s in repository.selected_skus([], ["1234567P"])]
+    assert codes == expected
