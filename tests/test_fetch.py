@@ -1,12 +1,13 @@
 import http.server
 import json
 import pathlib
+import random
 import shutil
 import subprocess
 import threading
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import pytest
 
@@ -137,6 +138,87 @@ def test_chromium_unavailable(tmp_path: pathlib.Path, port_file: str | None):
             fetch.FetcherUnavailableError, match="--remote-debugging-port=0"
         ):
             f.get("http://127.0.0.1:1/", headers={})
+
+
+class _Clock:
+    """A clock which only moves when sleeping or told to."""
+
+    def __init__(self):
+        self.now = 100.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float):
+        self.now += seconds
+
+
+class _TimedFetcher(fetch.Fetcher):
+    """Records when requests are sent, each taking `duration` seconds."""
+
+    def __init__(self, clock: _Clock):
+        self.clock = clock
+        self.duration = 0.0
+        self.starts: list[float] = []
+        self.closed = False
+
+    def get(
+        self, url: str, headers: Mapping[str, str], timeout: float = 0
+    ) -> fetch.Response:
+        self.starts.append(self.clock.now)
+        self.clock.now += self.duration
+        if url == "fail":
+            raise fetch.FetchError("failed")
+        return fetch.Response(200, url)
+
+    def post(
+        self,
+        url: str,
+        headers: Mapping[str, str],
+        body: dict[str, object],
+        timeout: float = 0,
+    ) -> fetch.Response:
+        return self.get(url, headers, timeout)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    clock = _Clock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+    # Always pick the largest jitter.
+    monkeypatch.setattr(random, "uniform", lambda low, high: high)
+    return clock
+
+
+def test_throttle(clock: _Clock):
+    inner = _TimedFetcher(clock)
+    with fetch.ThrottledFetcher(inner, 2) as f:
+        assert f.get("a", headers={}).text == "a"
+        # Failed requests count too.
+        with pytest.raises(fetch.FetchError):
+            f.post("fail", headers={}, body={})
+
+        # The time taken by a request is part of the interval.
+        inner.duration = 1
+        f.get("b", headers={})
+        # No need to wait after a long pause.
+        clock.now += 10
+        f.get("c", headers={})
+
+    assert inner.starts == [100, 103, 106, 117]
+    assert inner.closed
+
+
+def test_throttle_disabled(clock: _Clock):
+    inner = _TimedFetcher(clock)
+    f = fetch.ThrottledFetcher(inner, 0)
+    f.get("a", headers={})
+    f.get("b", headers={})
+    assert inner.starts == [100, 100]
 
 
 def _field(response: fetch.Response, key: str) -> str:

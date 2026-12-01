@@ -62,6 +62,16 @@ def main(
             help="Chromium profile directory",
         ),
     ] = _DEFAULT_CHROMIUM_PROFILE,
+    request_interval: Annotated[
+        float,
+        typer.Option(
+            min=0,
+            metavar="SECONDS",
+            envvar="CT_REQUEST_INTERVAL",
+            help="Average time between the starts of two requests to the retailer, "
+            "varied at random (0: no limit)",
+        ),
+    ] = fetch.DEFAULT_REQUEST_INTERVAL,
 ):
     """
     CanadianTracker tracks the inventory and prices of your favorite canadian
@@ -73,6 +83,7 @@ def main(
     context.obj = utils.FetchOptions(
         backend=fetch_backend,
         chromium_profile=str(chromium_profile),
+        request_interval=request_interval,
     )
 
 
