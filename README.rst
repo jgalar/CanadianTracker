@@ -147,6 +147,20 @@ the longest ago: categories by their last complete listing, products by the last
 check of their SKUs, and SKUs by their latest price or price check.  A scrape
 stopped early therefore leaves the most recently checked for the next one.
 
+``--max-requests`` and ``--max-duration`` (in minutes) limit a scrape, which
+then ends successfully with its summary once either is reached:
+
+.. code-block:: console
+
+  $ poetry run ct scrape prices --older-than 0 --max-requests 1200
+  $ poetry run ct scrape skus --max-duration 90
+
+With a limit, ``scrape products`` counts the pages of each category right before
+listing it, and so shows its progress in categories.  A category is only recorded
+as listed once all its pages are, in one run: the limit must allow more requests
+than the largest category has pages (about 400), or that category stays at the
+front and the others are never reached.
+
 Inspecting the Database
 -----------------------
 

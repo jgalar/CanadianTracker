@@ -300,6 +300,47 @@ def test_response_retry_after(fetcher: fetch.Fetcher, server_url: str):
     assert response.retry_after == "7"
 
 
+def test_max_requests(clock: _Clock):
+    inner = _TimedFetcher(clock)
+    f = fetch.ThrottledFetcher(inner, 2, max_requests=2)
+    f.get("a", headers={})
+    with pytest.raises(fetch.FetchError):
+        f.get("fail", headers={})
+
+    end = clock.now
+    with pytest.raises(fetch.BudgetExhaustedError, match="2 request"):
+        f.get("a", headers={})
+
+    assert len(inner.starts) == 2
+    # No pointless wait.
+    assert clock.now == end
+
+
+def test_max_duration(clock: _Clock):
+    inner = _TimedFetcher(clock)
+    f = fetch.ThrottledFetcher(inner, 2, max_duration=7)
+    for _ in range(3):
+        f.get("a", headers={})
+
+    # The next one would start 9 seconds in.
+    with pytest.raises(fetch.BudgetExhaustedError, match="time limit"):
+        f.get("a", headers={})
+
+    assert inner.starts == [100, 103, 106]
+    assert clock.now == 106
+
+
+def test_max_duration_backoff(clock: _Clock):
+    inner = _TimedFetcher(clock)
+    inner.responses = [fetch.Response(429, "")]
+    f = fetch.ThrottledFetcher(inner, 0, max_duration=5)
+    f.get("a", headers={})
+    with pytest.raises(fetch.BudgetExhaustedError):
+        f.get("a", headers={})
+
+    assert clock.now == 100
+
+
 def _field(response: fetch.Response, key: str) -> str:
     return response.json().at(key, tjson.StrVal).val
 

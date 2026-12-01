@@ -332,3 +332,47 @@ def test_oldest_listed_first(monkeypatch: pytest.MonkeyPatch):
     )
     list(inventory)
     assert listed == ["B", "C", "D", "A"]
+
+
+def test_count_pages_while_listing(monkeypatch: pytest.MonkeyPatch):
+    listed = _fake_api(monkeypatch)
+    counts: list[tuple[str, int]] = []
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_selectors=["B", "C"],
+        count_pages_first=False,
+        on_page_count=lambda *args: counts.append((args[0], len(listed))),
+        on_page=lambda p: counts.append((p.category_name, len(listed))),
+    )
+    list(inventory)
+    # B is listed entirely before C is requested.
+    assert counts == [("A > B", 1), ("A > B", 1), ("C", 2), ("C", 2)]
+
+
+def test_price_budget_exhausted(monkeypatch: pytest.MonkeyPatch):
+    """What was obtained about a batch is kept when the budget runs out in the
+    middle of it."""
+    requests: list[list[str]] = []
+
+    def prices(f: fetch.Fetcher, sku_codes: list[str]) -> fetch.Response:
+        requests.append(list(sku_codes))
+        if len(sku_codes) > 1:
+            return fetch.Response(400, "Bad request")
+        if sku_codes == ["2"]:
+            raise fetch.BudgetExhaustedError("Limit")
+        sku = {"code": sku_codes[0], "currentPrice": None}
+        return fetch.Response(200, json.dumps({"skus": [sku]}))
+
+    monkeypatch.setattr(triangle, "request_price_availability", prices)
+    checked: list[str] = []
+    codes: list[str] = []
+    fetcher = triangle.PriceFetcher(
+        fetch.CurlFetcher(), iter(["1", "2", "3"]), on_checked=checked.extend
+    )
+    with pytest.raises(fetch.BudgetExhaustedError):
+        for info in fetcher:
+            codes.append(info.code)
+
+    assert codes == checked == ["1"]
+    assert requests == [["1", "2", "3"], ["1"], ["2"]]

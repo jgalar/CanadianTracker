@@ -71,27 +71,39 @@ class ProductsProgress(_ScrapeProgress):
     """Show the progress of a scrape of the products.  Pass the `on_*` methods to
     the inventory."""
 
-    def __init__(self):
+    def __init__(self, count_pages_first: bool):
+        """`count_pages_first` is as given to the inventory.  If False, the total
+        number of pages is not known, so show the progress in categories."""
         super().__init__()
+        self._count_pages_first = count_pages_first
         self._counting_task: rich.progress.TaskID | None = None
         self._listing_task: rich.progress.TaskID | None = None
 
     def on_categories(self, categories: list[tuple[str, int]]):
-        self._counting_task = self._progress.add_task(
-            "Counting pages", total=len(categories)
-        )
+        if self._count_pages_first:
+            self._counting_task = self._progress.add_task(
+                "Counting pages", total=len(categories)
+            )
+        else:
+            self._listing_task = self._progress.add_task(
+                "Listing categories", total=len(categories)
+            )
+
         self._line(f"Listing {len(categories)} categories:")
         for name, level in categories:
             self._line(f"  {name} (level {level})")
 
     def on_page_count(self, name: str, num_pages: int, index: int, num_categories: int):
-        assert self._counting_task is not None
         self._progress.current_item = name
-        self._progress.update(self._counting_task, completed=index)
-        if index == num_categories:
-            # Show it before the first page is listed, which can take a while.
-            # The number of pages is given along with that page.
-            self._listing_task = self._progress.add_task("Listing pages", total=None)
+        if self._counting_task is not None:
+            self._progress.update(self._counting_task, completed=index)
+            if index == num_categories:
+                # Show it before the first page is listed, which can take a
+                # while.  The number of pages is given along with that page.
+                self._listing_task = self._progress.add_task(
+                    "Listing pages", total=None
+                )
+
         self._line(
             f"Counting pages [{index}/{num_categories}] {name}: {num_pages} page(s)"
         )
@@ -99,15 +111,28 @@ class ProductsProgress(_ScrapeProgress):
     def on_page(self, progress: triangle.PageProgress):
         assert self._listing_task is not None
         self._progress.current_item = progress.category_name
-        # The total number of pages can change while scraping.
-        self._progress.update(
-            self._listing_task,
-            completed=progress.total_page,
-            total=progress.num_total_pages,
-        )
-        percentage = 100 * progress.total_page // progress.num_total_pages
+        if self._count_pages_first:
+            # The total number of pages can change while scraping.
+            self._progress.update(
+                self._listing_task,
+                completed=progress.total_page,
+                total=progress.num_total_pages,
+            )
+            percentage = 100 * progress.total_page // progress.num_total_pages
+            total = (
+                f"page {progress.total_page}/{progress.num_total_pages}, "
+                f"{percentage}%"
+            )
+        else:
+            num_done = progress.category_index - 1
+            if progress.page >= progress.num_pages:
+                num_done += 1
+
+            self._progress.update(self._listing_task, completed=num_done)
+            total = f"page {progress.total_page}"
+
         self._line(
-            f"[page {progress.total_page}/{progress.num_total_pages}, {percentage}%] "
+            f"[{total}] "
             f"Category {progress.category_name} "
             f"(level {progress.category_level}, "
             f"category {progress.category_index}/{progress.num_categories}, "

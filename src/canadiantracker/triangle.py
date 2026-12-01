@@ -10,7 +10,12 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Callable, Generator, Tuple
 
 from canadiantracker import tjson
-from canadiantracker.fetch import Fetcher, FetcherUnavailableError, Response
+from canadiantracker.fetch import (
+    BudgetExhaustedError,
+    Fetcher,
+    FetcherUnavailableError,
+    Response,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -413,6 +418,7 @@ class PageProgress:
     num_pages: int
     # Page within all the categories being scraped.
     total_page: int
+    # Only counting the categories whose pages were counted so far.
     num_total_pages: int
 
 
@@ -478,6 +484,7 @@ class ProductInventory(Iterable):
         skipped_category_ids: Collection[str] = (),
         on_category_listed: Callable[[str], None] | None = None,
         category_listing_times: Mapping[str, datetime.datetime] | None = None,
+        count_pages_first: bool = True,
     ):
         """If `category_selectors` is given, scrape only the categories matching
         one of them (see _select_categories), and ignore
@@ -490,7 +497,9 @@ class ProductInventory(Iterable):
         each category to scrape, in the order they get scraped.
 
         It then gets the number of pages of each category to
-        scrape, from its first page.  `on_page_count` is called for each of them,
+        scrape, from its first page, before listing any of them.  If
+        `count_pages_first` is False, it instead does so for each category right
+        before listing it.  `on_page_count` is called for each of them,
         with the full name of the category, its number of pages, its index and the
         number of categories.  These first pages are kept, and not requested again
         when the products are listed.
@@ -528,6 +537,7 @@ class ProductInventory(Iterable):
         self._skipped_category_ids = skipped_category_ids
         self._on_category_listed = on_category_listed
         self._category_listing_times = category_listing_times or {}
+        self._count_pages_first = count_pages_first
         # The Triangle product listing API seems to have an internal limit
         # that prevents listing more than ~10,000 items. To work around this,
         # we list products by category.
@@ -663,16 +673,24 @@ class ProductInventory(Iterable):
 
         self._stats.num_categories = len(categories)
 
-        # The first page of each category and its number of pages.
-        first_pages: list[tuple[Response | None, int]] = []
-        for index, (cat, _) in enumerate(categories, start=1):
-            response = self._request_page(cat, 1)
+        def count_pages(index: int) -> tuple[Response, int]:
+            """Return the first page of the category of the given index, from 1,
+            and its number of pages."""
+            name = categories[index - 1][0].full_name
+            response = self._request_page(categories[index - 1][0], 1)
             num_pages = _num_pages(response.json())
-            first_pages.append((response, num_pages))
             self._stats.num_categories_counted += 1
 
             if self._on_page_count is not None:
-                self._on_page_count(cat.full_name, num_pages, index, len(categories))
+                self._on_page_count(name, num_pages, index, len(categories))
+
+            return response, num_pages
+
+        # The first page of each category and its number of pages, if counted
+        # before listing.
+        first_pages: list[tuple[Response | None, int]] = []
+        if self._count_pages_first:
+            first_pages += map(count_pages, range(1, len(categories) + 1))
 
         num_total_pages = sum(
             _num_listing_requests(num_pages, self._dev_max_pages_per_category)
@@ -682,9 +700,17 @@ class ProductInventory(Iterable):
         self._stats.num_pages = num_total_pages
 
         for index, (cat, level) in enumerate(categories, start=1):
-            first_page, num_pages = first_pages[index - 1]
-            # Free the memory as the categories get listed.
-            first_pages[index - 1] = (None, num_pages)
+            if self._count_pages_first:
+                first_page, num_pages = first_pages[index - 1]
+                # Free the memory as the categories get listed.
+                first_pages[index - 1] = (None, num_pages)
+            else:
+                first_page, num_pages = count_pages(index)
+                num_total_pages += _num_listing_requests(
+                    num_pages, self._dev_max_pages_per_category
+                )
+                self._stats.num_pages = num_total_pages
+
             counted_num_pages = num_pages
             num_category_products = 0
             page = 1
@@ -1037,7 +1063,9 @@ class PriceFetcher(Iterable):
         If `stats` is given, keep it up to date.
 
         Iterating raises ScrapeAbortedException if too many requests in a row
-        failed in a way suggesting that all will."""
+        failed in a way suggesting that all will.  If the fetcher raises
+        BudgetExhaustedError, what was obtained so far is given before letting it
+        through."""
         self._fetcher = fetcher
         self._sku_codes = sku_codes
         self._on_checked = on_checked
@@ -1060,7 +1088,12 @@ class PriceFetcher(Iterable):
     def __iter__(self) -> Iterator[PriceInfo]:
         for batch in self._batches(self._sku_codes, self._BATCH_SIZE):
             result = _BatchResult()
-            self._fetch(batch, result)
+            exhausted = None
+            try:
+                self._fetch(batch, result)
+            except BudgetExhaustedError as e:
+                # The batch may be partly done.
+                exhausted = e
 
             yield from result.infos
 
@@ -1070,6 +1103,9 @@ class PriceFetcher(Iterable):
             if self._on_failed is not None:
                 for reason, codes in result.failed.items():
                     self._on_failed(codes, reason)
+
+            if exhausted is not None:
+                raise exhausted
 
             if self._on_batch_done is not None:
                 self._on_batch_done(len(batch))
