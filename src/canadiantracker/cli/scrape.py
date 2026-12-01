@@ -359,11 +359,6 @@ def _describe_abort(error: triangle.ScrapeAbortedException) -> str:
     return message
 
 
-def _split_codes(codes: str) -> list[str]:
-    """Split a comma-separated list of codes."""
-    return [code.strip() for code in codes.split(",") if code.strip()]
-
-
 def _known_product_codes(
     repository: storage.ProductRepository, codes: list[str]
 ) -> list[str]:
@@ -377,13 +372,13 @@ def _known_product_codes(
     return codes
 
 
-def _known_sku_codes(repository: storage.ProductRepository, codes: str) -> list[str]:
-    """Split a comma-separated list of codes of SKUs, all of which must be in the
-    database."""
-    result = _split_codes(codes)
-    known = {sku.code for sku in repository.selected_skus(result, [])}
-    _check_known("SKU", result, known)
-    return result
+def _known_sku_codes(
+    repository: storage.ProductRepository, codes: list[str]
+) -> list[str]:
+    """Return `codes`, SKU codes which must all be in the database."""
+    known = {sku.code for sku in repository.selected_skus(codes, [])}
+    _check_known("SKU", codes, known)
+    return codes
 
 
 def _check_known(kind: str, codes: list[str], known: set[str]):
@@ -523,6 +518,7 @@ def scrape_skus(
 )
 def scrape_prices(
     context: typer.Context,
+    codes: Annotated[list[str] | None, typer.Argument(metavar="CODES")] = None,
     db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
     older_than: Annotated[
         int,
@@ -533,17 +529,6 @@ def scrape_prices(
             "days, today included (0: skip none)",
         ),
     ] = 1,
-    skus: Annotated[
-        str | None,
-        typer.Option(metavar="SKUS", help="Comma-separated list of SKU codes to price"),
-    ] = None,
-    products: Annotated[
-        str | None,
-        typer.Option(
-            metavar="PRODUCTS",
-            help="Comma-separated list of product codes whose SKUs to price",
-        ),
-    ] = None,
     discard_equal: Annotated[
         bool,
         typer.Option(
@@ -559,9 +544,11 @@ def scrape_prices(
     Fetch current product prices.
 
     The prices of all the SKUs are fetched, except of those checked recently (see
-    --older-than).  With --skus or --products, only the selected SKUs are
-    processed, all of them.  Those never attempted come first, then those
-    attempted the longest ago.
+    --older-than).  If CODES are given, only the SKUs they select are processed,
+    all of them.  Each is either a SKU code (e.g. 1234567), or a product code
+    (e.g. 1234567P), which selects the SKUs of that product.
+
+    Those never attempted come first, then those attempted the longest ago.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the prices
     obtained.
@@ -577,15 +564,17 @@ def scrape_prices(
     )
 
     num_skipped = 0
-    if skus is None and products is None:
+    if not codes:
         query = repository.skus_needing_price_scrape(older_than)
         num_skipped = repository.skus.count() - query.count()
     else:
-        sku_codes = [] if skus is None else _known_sku_codes(repository, skus)
-        product_codes = (
-            []
-            if products is None
-            else _known_product_codes(repository, _split_codes(products))
+        # Only product codes end with a letter other than "B".
+        is_product = [code.endswith(("P", "Q")) for code in codes]
+        sku_codes = _known_sku_codes(
+            repository, [c for c, p in zip(codes, is_product) if not p]
+        )
+        product_codes = _known_product_codes(
+            repository, [c for c, p in zip(codes, is_product) if p]
         )
         for product in repository.products(codes=product_codes):
             if not product.skus:

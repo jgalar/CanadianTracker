@@ -142,12 +142,11 @@ if the retailer keeps refusing the requests, or if its responses can't be
 understood.
 
 To only fetch the prices of some SKUs, whether recently checked or not, give
-their codes with ``--skus``, or the codes of their products with
-``--products``:
+their codes, or the codes of their products:
 
 .. code-block:: console
 
-  $ poetry run ct scrape prices --skus 1234567,7654321 --products 1234567P
+  $ poetry run ct scrape prices 1234567 7654321 1234567P
 
 The three scrapes process first what was never attempted, then what was
 attempted the longest ago: categories by their last listing, products by the last
