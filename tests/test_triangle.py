@@ -293,3 +293,27 @@ def test_incomplete_page(
     # The category tree is requested, then each page.
     assert stats.num_requests == 1 + len(expected_requests)
     assert stats.num_repeated_requests == len(expected_requests) - 2
+
+
+def test_listing_objection(monkeypatch: pytest.MonkeyPatch):
+    _fake_api(monkeypatch)
+    statuses = [429, 503, 200]
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        status = statuses.pop(0)
+        if status != 200:
+            return fetch.Response(status, "Slow down")
+        body = {"pagination": {"total": 1}, "products": []}
+        return fetch.Response(200, json.dumps(body))
+
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    stats = triangle.ListingStats()
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(), None, category_selectors=["C"], stats=stats
+    )
+    assert list(inventory) == []
+    assert not statuses
+    assert stats.num_error_responses == 2
+    assert stats.num_categories_listed == 1

@@ -53,7 +53,11 @@ class CurlFetcher(Fetcher):
                     timeout=timeout,
                     impersonate=_IMPERSONATE,
                 )
-                return Response(response.status_code, response.text)
+                return Response(
+                    response.status_code,
+                    response.text,
+                    response.headers.get("retry-after"),
+                )
 
         coroutine = send()
         try:

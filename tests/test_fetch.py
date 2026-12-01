@@ -1,3 +1,5 @@
+import datetime
+import email.utils
 import http.server
 import json
 import pathlib
@@ -35,7 +37,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 "padding": "é" * 2_000_000 if self.path == "/large" else "",
             }
         ).encode()
-        self.send_response(404 if self.path == "/missing" else 200)
+        status = {"/missing": 404, "/busy": 429}.get(self.path, 200)
+        self.send_response(status)
+        if status == 429:
+            self.send_header("retry-after", "7")
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -161,6 +166,8 @@ class _TimedFetcher(fetch.Fetcher):
         self.duration = 0.0
         self.starts: list[float] = []
         self.closed = False
+        # The responses to give, before successful ones.
+        self.responses: list[fetch.Response] = []
 
     def get(
         self, url: str, headers: Mapping[str, str], timeout: float = 0
@@ -169,6 +176,8 @@ class _TimedFetcher(fetch.Fetcher):
         self.clock.now += self.duration
         if url == "fail":
             raise fetch.FetchError("failed")
+        if self.responses:
+            return self.responses.pop(0)
         return fetch.Response(200, url)
 
     def post(
@@ -219,6 +228,76 @@ def test_throttle_disabled(clock: _Clock):
     f.get("a", headers={})
     f.get("b", headers={})
     assert inner.starts == [100, 100]
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_backoff(clock: _Clock, status: int):
+    inner = _TimedFetcher(clock)
+    inner.responses = [fetch.Response(status, "")] * 9
+    f = fetch.ThrottledFetcher(inner, 0)
+    for _ in range(11):
+        f.get("a", headers={})
+
+    delays = [b - a for a, b in zip(inner.starts, inner.starts[1:])]
+    assert delays == [10, 20, 40, 80, 160, 320, 600, 600, 600, 0]
+
+    # A success started the progression over.
+    inner.responses = [fetch.Response(status, "")]
+    f.get("a", headers={})
+    f.get("a", headers={})
+    assert inner.starts[-1] - inner.starts[-2] == 10
+
+
+@pytest.mark.parametrize("status", [200, 400, 403, 404])
+def test_no_backoff(clock: _Clock, status: int):
+    inner = _TimedFetcher(clock)
+    inner.responses = [fetch.Response(status, "", "100")]
+    f = fetch.ThrottledFetcher(inner, 0)
+    f.get("a", headers={})
+    f.get("a", headers={})
+    assert inner.starts == [100, 100]
+
+
+@pytest.mark.parametrize(
+    "retry_after, delay",
+    [
+        ("120", 120),
+        # Shorter than the backoff.
+        ("1", 10),
+        # Too long.
+        ("100000", 3600),
+        # A date in the past.
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 10),
+        ("soon", 10),
+        ("", 10),
+    ],
+)
+def test_retry_after(clock: _Clock, retry_after: str, delay: float):
+    inner = _TimedFetcher(clock)
+    inner.responses = [fetch.Response(429, "", retry_after)]
+    f = fetch.ThrottledFetcher(inner, 2)
+    f.get("a", headers={})
+    f.get("a", headers={})
+    assert inner.starts[1] - inner.starts[0] == delay
+
+
+def test_retry_after_date(clock: _Clock):
+    date = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=5)
+    inner = _TimedFetcher(clock)
+    inner.responses = [
+        fetch.Response(503, "", email.utils.format_datetime(date, usegmt=True))
+    ]
+    f = fetch.ThrottledFetcher(inner, 0)
+    f.get("a", headers={})
+    f.get("a", headers={})
+    assert 290 < inner.starts[1] - inner.starts[0] <= 300
+
+
+def test_response_retry_after(fetcher: fetch.Fetcher, server_url: str):
+    assert fetcher.get(server_url + "/foo", headers={}).retry_after is None
+    response = fetcher.get(server_url + "/busy", headers={})
+    assert response.status_code == 429
+    assert response.retry_after == "7"
 
 
 def _field(response: fetch.Response, key: str) -> str:

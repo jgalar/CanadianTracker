@@ -47,7 +47,12 @@ async ({url, method, headers, body, timeoutMs}) => {
     const response = await fetch(url, {
         method, headers, body, signal: AbortSignal.timeout(timeoutMs),
     });
-    return {status: response.status, text: await response.text()};
+    return {
+        status: response.status,
+        text: await response.text(),
+        // null for a cross-origin response not exposing the header.
+        retryAfter: response.headers.get("retry-after"),
+    };
 }
 """
 
@@ -197,9 +202,11 @@ class ChromiumFetcher(Fetcher):
 
         # Value returned by _FETCH_FUNCTION.
         assert isinstance(result, tjson.ObjVal)
+        retry_after = result.at("retryAfter", tjson.Val)
         return Response(
             result.at("status", tjson.IntVal).val,
             result.at("text", tjson.StrVal).val,
+            retry_after.val if isinstance(retry_after, tjson.StrVal) else None,
         )
 
     def _evaluate(

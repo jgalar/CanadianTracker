@@ -434,10 +434,11 @@ class ListingStats:
     num_pages: int = 0
     num_pages_listed: int = 0
     num_incomplete_pages: int = 0
-    # Requests sent, those which got no response, and those sent again because a
-    # page lacked products.
+    # Requests sent, those which got no response, those which got a response
+    # objecting to them, and those sent again because a page lacked products.
     num_requests: int = 0
     num_failed_requests: int = 0
+    num_error_responses: int = 0
     num_repeated_requests: int = 0
     # Size of the bodies of the responses, encoded in UTF-8.
     num_bytes: int = 0
@@ -599,7 +600,7 @@ class ProductInventory(Iterable):
 
     def _request_page(self, category: _ProductCategory, page: int) -> Response:
         """Request a page of the listing of a category until a response is
-        received."""
+        received which doesn't object to the requests."""
         while True:
             self._stats.num_requests += 1
             try:
@@ -616,6 +617,15 @@ class ProductInventory(Iterable):
                 continue
 
             self._stats.num_bytes += len(response.text.encode())
+
+            # The fetcher takes care of waiting before the next request.
+            if response.is_objection:
+                self._stats.num_error_responses += 1
+                logger.warning(
+                    f"Request of page {page} of category {category.full_name} got status code {response.status_code}"
+                )
+                continue
+
             return response
 
     def __iter__(self) -> Iterator[Product]:
