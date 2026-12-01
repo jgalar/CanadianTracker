@@ -103,7 +103,9 @@ def test_run_log_failure(
     monkeypatch.setattr(triangle, "ProductInventory", inventory)
     db_path = _create_database(tmp_path)
 
-    result = CliRunner().invoke(cli, ["scrape", "products", "--db-path", db_path])
+    result = CliRunner().invoke(
+        cli, ["scrape", "products", "--no-skus", "--db-path", db_path]
+    )
 
     assert result.exit_code != 0
     assert expected in _read_log(db_path)

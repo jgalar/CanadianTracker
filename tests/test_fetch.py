@@ -16,6 +16,11 @@ import pytest
 from canadiantracker import fetch, tjson
 
 
+@pytest.fixture(autouse=True)
+def isolated_from_environment():
+    """These tests send requests, to a local server: don't forbid them."""
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     """Reply with a description of the request."""
 

@@ -759,6 +759,19 @@ class ProductRepository:
             )
         )
 
+    def needs_sku_scrape(self, product: _StorageProduct, older_than: int = 0) -> bool:
+        """Whether the SKUs of `product` are not known to be all present, and were
+        not checked in the last `older_than` calendar days, today included, if
+        it is not 0.  See products_needing_sku_scrape()."""
+        if product.is_multi_sku is False and product.skus:
+            return False
+
+        return (
+            older_than == 0
+            or product.skus_checked is None
+            or product.skus_checked < _start_of_recent(older_than)
+        )
+
     def oldest_attempted_first(
         self, query: orm.Query[_StorageProduct]
     ) -> orm.Query[_StorageProduct]:

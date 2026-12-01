@@ -51,6 +51,8 @@ class ProductsSummary:
     category_sync: storage.CategorySyncResult = dataclasses.field(
         default_factory=storage.CategorySyncResult
     )
+    # What was done to fetch the SKUs of the products listed, if it was.
+    skus_fetch: SkusSummary | None = None
 
     # Product code and category ID of the observed links between them.
     product_categories: set[tuple[str, str]] = dataclasses.field(default_factory=set)
@@ -255,6 +257,9 @@ class ProductsSummary:
             f"  Redundant samples discarded: {self.num_samples_discarded}",
         ]
 
+        if self.skus_fetch is not None:
+            lines += self._format_skus_fetch(self.skus_fetch)
+
         before = self.counts_before
         if before is not None and counts_after is not None:
             not_listed = counts_after.products - num_products
@@ -274,6 +279,26 @@ class ProductsSummary:
             ]
 
         return lines
+
+    def _format_skus_fetch(self, skus: SkusSummary) -> list[str]:
+        requests = skus.requests
+        return [
+            "",
+            "Products whose SKUs were fetched:",
+            f"  Checked: {skus.num_processed}",
+            f"    with SKUs: {skus.num_with_skus}",
+            f"    without SKUs: {skus.num_without_skus}",
+            f"    no longer existing: {skus.num_missing_products}",
+            f"    failed: {skus.num_failed_products}",
+            f"  Requests: {requests.num_requests}",
+            f"    without response: {requests.num_failed_requests}",
+            f"    with an error status: {requests.num_error_responses}",
+            f"  Data received: {_format_size(requests.num_bytes)}",
+            f"  Distinct SKUs recorded: {len(skus.sku_codes)}",
+            f"    new: {skus.num_new_skus}",
+            f"    already known: {skus.num_known_skus}",
+            f"  Moved to another product: {skus.num_moved_skus}",
+        ]
 
 
 @dataclasses.dataclass
@@ -295,6 +320,15 @@ class SkusSummary:
     num_without_skus: int = 0
     num_missing_products: int = 0
     num_failed_products: int = 0
+
+    @property
+    def num_processed(self) -> int:
+        return (
+            self.num_with_skus
+            + self.num_without_skus
+            + self.num_missing_products
+            + self.num_failed_products
+        )
 
     sku_codes: set[str] = dataclasses.field(default_factory=set)
     num_new_skus: int = 0
@@ -322,12 +356,7 @@ class SkusSummary:
         by `outcome`."""
         requests = self.requests
         duration = time.monotonic() - self.start_time
-        num_processed = (
-            self.num_with_skus
-            + self.num_without_skus
-            + self.num_missing_products
-            + self.num_failed_products
-        )
+        num_processed = self.num_processed
 
         lines = [
             f"Summary: scrape {outcome} after {_format_duration(duration)}",
