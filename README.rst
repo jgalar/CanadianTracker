@@ -184,6 +184,16 @@ Inspecting the Database
   $ poetry run ct db products
   $ poetry run ct db samples --tail --limit 20
 
+``--where`` filters the rows and ``--order-by`` sorts them, both taking SQL, as
+understood by SQLite.  ``--help`` lists the columns of each table:
+
+.. code-block:: console
+
+  $ poetry run ct db products --where "name LIKE '%drill%'" --order-by name
+  $ poetry run ct db samples --where "price_cents < 500" --order-by "sample_time DESC"
+  $ poetry run ct db skus --where \
+      "product_index IN (SELECT \"index\" FROM products_static WHERE code = '1234567P')"
+
 The values are shown as stored.  100 rows are shown by default, see
 ``--limit``, ``--offset`` and ``--tail``.  On a terminal, long values are
 truncated, unless ``--full`` is given.
