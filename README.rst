@@ -163,6 +163,18 @@ Interrupted Scrapes
 The scrapes commit their changes every few seconds, and when they end, fail or
 are interrupted.
 
+Request Rate
+------------
+
+To spare the retailer's website, the requests of a command are spaced out: they
+start 2 seconds apart on average, the delay varying at random between 1 and 3
+seconds.  Change the average with the ``--request-interval`` option or the
+``CT_REQUEST_INTERVAL`` environment variable, 0 removing the limit:
+
+.. code-block:: console
+
+  $ poetry run ct --request-interval 5 scrape prices
+
 Fetch Backends
 --------------
 

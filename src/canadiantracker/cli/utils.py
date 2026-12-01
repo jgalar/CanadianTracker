@@ -20,6 +20,7 @@ class FetchOptions:
 
     backend: str
     chromium_profile: str
+    request_interval: float
 
 
 DEFAULT_DB_PATH = "inventory.sqlite"
@@ -86,6 +87,8 @@ def get_fetcher(context: typer.Context) -> fetch.Fetcher:
         fetcher = fetch.ChromiumFetcher(options.chromium_profile)
     else:
         fetcher = fetch.CurlFetcher()
+
+    fetcher = fetch.ThrottledFetcher(fetcher, options.request_interval)
 
     context.call_on_close(fetcher.close)
     return fetcher

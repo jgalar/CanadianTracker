@@ -8,12 +8,15 @@ from canadiantracker.fetch.base import (
 )
 from canadiantracker.fetch.chromium import ChromiumFetcher
 from canadiantracker.fetch.curl import CurlFetcher
+from canadiantracker.fetch.throttle import DEFAULT_REQUEST_INTERVAL, ThrottledFetcher
 
 __all__ = [
     "ChromiumFetcher",
     "CurlFetcher",
+    "DEFAULT_REQUEST_INTERVAL",
     "FetchError",
     "Fetcher",
     "FetcherUnavailableError",
     "Response",
+    "ThrottledFetcher",
 ]
