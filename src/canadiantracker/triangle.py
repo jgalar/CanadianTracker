@@ -99,6 +99,9 @@ class _ProductCategories:
         return self._categories
 
 
+# Base URL of the API, as used by the pages of the site.
+_API_URL = "https://www.canadiantire.ca/api/v1"
+
 _base_headers = {
     "accept": "application/json, text/plain, */*",
     "bannerid": "CTR",
@@ -125,7 +128,7 @@ _INCOMPLETE_PAGE_DELAY = 2
 def request_categories(fetcher: Fetcher) -> Response:
     """Request the category tree."""
     return fetcher.get(
-        "https://apim.canadiantire.ca/v1/category/api/v1/categories?lang=en_CA",
+        f"{_API_URL}/category/api/v1/categories?lang=en_CA",
         headers=_base_headers,
     )
 
@@ -143,7 +146,7 @@ def request_category_products(
     do differ.  The parameter can't be omitted (status 400), so always pass
     level 1."""
     return fetcher.get(
-        f"https://apim.canadiantire.ca/v1/search/search?store=64&lang=en_CA&x1=ast-id-level-1&q1={category_id}&experience=category;count={_PRODUCTS_PER_PAGE};page={page_number}",
+        f"{_API_URL}/search/v2/search?store=64&lang=en_CA&x1=ast-id-level-1&q1={category_id}&experience=category;count={_PRODUCTS_PER_PAGE};page={page_number}",
         headers=_base_headers,
     )
 
@@ -151,7 +154,7 @@ def request_category_products(
 def request_product_family(fetcher: Fetcher, product_code: str) -> Response:
     """Request the description of a product, including its SKUs."""
     return fetcher.get(
-        f"https://apim.canadiantire.ca/v1/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
+        f"{_API_URL}/product/api/v1/product/productFamily/{product_code}?baseStoreId=CTR&lang=en_CA&storeId=64",
         headers=_base_headers,
         timeout=10,
     )
@@ -159,8 +162,9 @@ def request_product_family(fetcher: Fetcher, product_code: str) -> Response:
 
 def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Response:
     """Request the price and availability of some SKUs (at most 50)."""
-    # The one used by the product pages of the site.
-    url = "https://www.canadiantire.ca/api/v1/product/api/v2/product/sku/PriceAvailability?lang=en_CA&storeId=64"
+    url = (
+        f"{_API_URL}/product/api/v2/product/sku/PriceAvailability?lang=en_CA&storeId=64"
+    )
     headers = _base_headers.copy()
     headers["content-type"] = "application/json"
 
@@ -1026,6 +1030,11 @@ def _request_with_retries(
     raise RequestFailedException(reason)
 
 
+# Statuses of the responses about a product which doesn't exist.  Unknown codes
+# were observed to get 410.
+_NO_SUCH_PRODUCT_STATUSES = (404, 410)
+
+
 class SkusInventory(Iterable):
     """Fetches all SKUs for a given product from the Triangle API."""
 
@@ -1094,12 +1103,12 @@ class SkusInventory(Iterable):
                 lambda: request_product_family(self._fetcher, self._product_code),
                 f"Request of product {self._product_code}",
                 self._stats,
-                lambda r: r.status_code in (200, 206, 404),
+                lambda r: r.status_code in (200, 206, *_NO_SUCH_PRODUCT_STATUSES),
             )
         except RequestFailedException as e:
             raise UnknownProductErrorException(str(e)) from e
 
-        if response.status_code == 404:
+        if response.status_code in _NO_SUCH_PRODUCT_STATUSES:
             raise NoSuchProductException
 
         return response

@@ -294,7 +294,7 @@ def test_skus_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
         if code == "0000002P":
             return _skus_response()
         if code == "0000003P":
-            return fetch.Response(404, "")
+            return fetch.Response(410, "")
         if code == "0000004P":
             raise fetch.FetchError("timed out")
         flaky_tries += 1

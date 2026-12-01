@@ -36,11 +36,11 @@ These are observations, not documented guarantees.
   intent is to scrape both and collect as many products as possible.
 - The listing of an unknown category ID returns unrelated products.
 - The category level passed to the listing request has no effect.
-- `curl` got HTTP 403 on productFamily requests.  With a fresh Chromium profile,
-  they worked.
-- The former PriceAvailability endpoint (v1, on `apim.canadiantire.ca`) refused
-  all requests with HTTP 403 (2026-11-28).  The v2 one used by the product pages,
-  on `www.canadiantire.ca`, worked with `curl` and Chromium.
+- `apim.canadiantire.ca` refused the former PriceAvailability endpoint (v1,
+  2026-11-28) and productFamily (2026-12-01) to `curl` with HTTP 403.  All
+  requests now go to `www.canadiantire.ca/api/v1/`, where `curl` worked
+  (2026-12-01, a few dozen requests).
+- There, productFamily returns HTTP 410 for an unknown product code.
 - The v2 PriceAvailability leaves unknown SKUs out of its response, but returns
   HTTP 404 if that leaves none.  It seemed not to know the "B" SKUs.  `isOnSale`
   tells that a SKU is on sale, `priceValidUntil` was always null.
