@@ -158,10 +158,13 @@ then ends successfully with its summary once either is reached:
   $ poetry run ct scrape skus --max-duration 90
 
 With a limit, ``scrape products`` counts the pages of each category right before
-listing it, and so shows its progress in categories.  A category is only recorded
-as listed once all its pages are, in one run: the limit must allow more requests
-than the largest category has pages (about 400), or that category stays at the
-front and the others are never reached.
+listing it, and so shows its progress in categories.
+
+A listing of a category which stops partway, because of a limit, an interruption
+or a failure, is resumed from there by the next ``scrape products`` selecting
+that category, which does it before the others.  After 7 days, it instead starts
+over.  Listings vary from one time to the next, so a resumed one can miss some
+products, or find them twice.
 
 Inspecting the Database
 -----------------------

@@ -191,6 +191,7 @@ class ProductsSummary:
             f"{listing.num_skipped_categories}",
             f"  Categories to list: {listing.num_categories}",
             f"    pages counted: {listing.num_categories_counted}",
+            f"    resumed: {listing.num_resumed_categories}",
             f"    fully listed: {listing.num_categories_listed}",
             f"    without products: {listing.num_empty_categories}",
             f"    whose number of pages changed: {listing.num_resized_categories}",

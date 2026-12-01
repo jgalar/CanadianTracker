@@ -376,3 +376,93 @@ def test_price_budget_exhausted(monkeypatch: pytest.MonkeyPatch):
 
     assert codes == checked == ["1"]
     assert requests == [["1", "2", "3"], ["1"], ["2"]]
+
+
+def _fake_pages(
+    monkeypatch: pytest.MonkeyPatch, num_pages: int
+) -> list[tuple[str, int]]:
+    """Give each category `num_pages` full pages.  Return the list receiving the
+    requested categories and pages."""
+    _fake_api(monkeypatch)
+    requested: list[tuple[str, int]] = []
+
+    def products(
+        f: fetch.Fetcher, category_id: str, page_number: int
+    ) -> fetch.Response:
+        requested.append((category_id, page_number))
+        full = page_number <= num_pages
+        body = {
+            "pagination": {"total": num_pages},
+            "products": [_search_result(type="PRODUCT")] * (48 if full else 0),
+        }
+        return fetch.Response(200, json.dumps(body, default=float))
+
+    monkeypatch.setattr(triangle, "request_category_products", products)
+    return requested
+
+
+@pytest.mark.parametrize("count_pages_first", [False, True])
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_resume(
+    monkeypatch: pytest.MonkeyPatch, count_pages_first: bool, incomplete: bool
+):
+    requested = _fake_pages(monkeypatch, 3)
+    progress: list[tuple[str, triangle.ResumePoint]] = []
+    listed: list[str] = []
+    failed: list[str] = []
+    pages: list[triangle.PageProgress] = []
+    stats = triangle.ListingStats()
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_selectors=["B", "C"],
+        category_resume_points={"C": triangle.ResumePoint(2, incomplete)},
+        on_category_progress=lambda *args: progress.append(args),
+        on_category_listed=listed.append,
+        on_category_failed=failed.append,
+        count_pages_first=count_pages_first,
+        on_page=pages.append,
+        stats=stats,
+    )
+
+    assert len(list(inventory)) == 5 * 48
+    # C is resumed, and so comes first.
+    assert sorted(requested[:5]) == [("B", 1), ("B", 2), ("B", 3), ("C", 2), ("C", 3)]
+    assert (pages[0].category_name, pages[0].page) == ("C", 2)
+    assert progress == [
+        ("C", triangle.ResumePoint(3, incomplete)),
+        ("B", triangle.ResumePoint(2, False)),
+        ("B", triangle.ResumePoint(3, False)),
+    ]
+    assert listed == (["B"] if incomplete else ["C", "B"])
+    assert failed == (["C"] if incomplete else [])
+    assert stats.num_resumed_categories == 1
+    assert stats.num_pages == stats.num_pages_listed == 5
+    assert pages[-1].num_total_pages == 5
+
+
+@pytest.mark.parametrize(
+    "num_pages, listed",
+    [
+        # The category shrank.
+        (2, [1, 2]),
+        # It no longer has any page.
+        (0, [1]),
+    ],
+)
+def test_resume_missing_page(
+    monkeypatch: pytest.MonkeyPatch, num_pages: int, listed: list[int]
+):
+    requested = _fake_pages(monkeypatch, num_pages)
+    stats = triangle.ListingStats()
+    inventory = triangle.ProductInventory(
+        fetch.CurlFetcher(),
+        None,
+        category_selectors=["C"],
+        category_resume_points={"C": triangle.ResumePoint(3, True)},
+        stats=stats,
+    )
+    list(inventory)
+    # The missing page is requested a few times before giving up on it.
+    assert [page for _, page in requested] == [3] * 5 + listed
+    assert stats.num_resumed_categories == 0
