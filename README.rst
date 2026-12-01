@@ -209,6 +209,20 @@ Only one scrape can run on a database at a time, for slow runs and the next ones
 not to send requests together: another one fails right away.  The lock is held on
 a file named after the database, with ``.lock`` appended, which is left behind.
 
+Run Logs
+--------
+
+Each scrape records a detailed log of its run, in a directory next to the
+database, named after it with ``.logs`` appended, one file per run: the options,
+each request and its outcome, each product, SKU and price sample, the problems,
+the summary, and how the run ended.  Logs older than 30 days are deleted by the
+next scrape.  Use ``ct --no-run-log``, or set ``CT_RUN_LOG=0``, to not record
+them.  For example, to find what happened to a SKU:
+
+.. code-block:: console
+
+  $ grep -r 1234567 inventory.sqlite.logs
+
 Fetch Backends
 --------------
 

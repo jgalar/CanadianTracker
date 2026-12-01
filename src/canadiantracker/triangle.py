@@ -937,6 +937,9 @@ class UnexpectedFormatException(ScrapeAbortedException):
     pass
 
 
+# Characters logged of the body of a response which can't be understood.
+_MAX_LOGGED_BODY = 10_000
+
 # Attempts at getting an answer to a request, and delay between them.
 _REQUEST_TRIES = 5
 _RETRY_DELAY = 5
@@ -1050,6 +1053,7 @@ class SkusInventory(Iterable):
             self._stats.num_consecutive_unexpected += 1
             reason = f"unexpected response format ({_error_message(e)})"
             logger.warning(f"Product {self._product_code}: {reason}")
+            logger.debug(response.text[:_MAX_LOGGED_BODY])
 
             if self._stats.num_consecutive_unexpected >= _MAX_CONSECUTIVE_UNEXPECTED:
                 raise UnexpectedFormatException(
@@ -1245,6 +1249,10 @@ class PriceFetcher(Iterable):
 
         result.infos += infos
         result.checked += [code for code in sku_codes if code not in bad_codes]
+        answered = {info.code for info in infos}.union(bad_codes)
+        unanswered = [code for code in sku_codes if code not in answered]
+        if unanswered:
+            logger.debug(f"Nothing said about the SKUs {', '.join(unanswered)}")
 
         if error is None:
             self._stats.num_consecutive_unexpected = 0
@@ -1252,6 +1260,7 @@ class PriceFetcher(Iterable):
 
         reason = f"unexpected response format ({_error_message(error)})"
         logger.warning(f"Price of {len(bad_codes)} SKU(s): {reason}")
+        logger.debug(response.text[:_MAX_LOGGED_BODY])
         result.add_failure(bad_codes, reason)
 
         if infos:

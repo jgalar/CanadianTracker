@@ -670,6 +670,7 @@ class ProductRepository:
     def commit(self):
         self._session.commit()
         self._last_commit = time.monotonic()
+        logger.debug("Committed the changes")
 
     def commit_periodically(self):
         """Commit if the last commit is older than COMMIT_INTERVAL seconds."""
@@ -897,7 +898,9 @@ class ProductRepository:
         )
 
         if sku_entry is None:
-            logger.debug(f"  SKU {code} not present in storage, adding")
+            logger.debug(
+                f"  SKU {code} not present in storage, adding to {product.code}"
+            )
             # Create a new sku entry.
             product_entry = self.get_product_by_code(product.code)
             assert product_entry is not None
@@ -932,8 +935,6 @@ class ProductRepository:
         sku = self.get_sku_by_code(sku_code)
         assert sku
 
-        logger.debug(f"adding sample for {sku}")
-
         last_samples = (
             self._session.query(_StorageProductSample)
             .filter(_StorageProductSample.sku_index == sku.index)
@@ -957,6 +958,10 @@ class ProductRepository:
             if redundant:
                 self._session.delete(last)
 
+        logger.debug(
+            f"Sample of SKU {sku_code}: price={price}, in_promo={in_promo}, "
+            f"previous price={previous_price}, discarding previous={redundant}"
+        )
         new_sample = _StorageProductSample(price=price, in_promo=in_promo, sku=sku)
         self._session.add(new_sample)
         return PriceSampleAddResult(previous_price, discarded_previous=redundant)

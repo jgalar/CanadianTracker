@@ -7,7 +7,7 @@ import sqlalchemy.exc
 import typer
 
 from canadiantracker import fetch, storage, triangle
-from canadiantracker.cli import scrape_progress, scrape_summary, utils
+from canadiantracker.cli import run_log, scrape_progress, scrape_summary, utils
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,11 @@ def _parse_category_levels(value: str | None) -> list[int] | None:
     return [int(x) for x in value.split(",")]
 
 
-@cli.command(name="products", short_help="fetch static product properties")
+@cli.command(
+    name="products",
+    cls=run_log.LoggedCommand,
+    short_help="fetch static product properties",
+)
 def scrape_products(
     context: typer.Context,
     categories: Annotated[
@@ -172,6 +176,7 @@ def scrape_products(
             "can't be used with --category-levels", param_hint="'CATEGORIES'"
         )
 
+    utils.start_run_log(context, db_path, "products")
     utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
@@ -260,7 +265,7 @@ def scrape_products(
 def _print_limit(reason: str | None):
     """Say which limit stopped the scrape, if one did."""
     if reason is not None:
-        typer.echo(f"\n{reason}.")
+        run_log.echo(f"\n{reason}.")
 
 
 def _print_summary(
@@ -279,9 +284,9 @@ def _print_summary(
         logger.warning(f"Failed to count the database entries: {e}")
         counts = None
 
-    typer.echo()
+    run_log.echo()
     for line in summary.format(outcome, counts):
-        typer.echo(line)
+        run_log.echo(line)
 
 
 def _add_product(
@@ -304,7 +309,7 @@ def _add_product(
         message = (
             f"code=`{product.code}`, name=`{product.name}`, url=`{product.url}` : {e}"
         )
-        logging.warning(f"Failed to add product: {message}")
+        logger.warning(f"Failed to add product: {message}")
         failures[product.code] = message
         summary.add_failure(product)
         return
@@ -338,9 +343,9 @@ def _print_problems(title: str, problems: list[str]):
     if not problems:
         return
 
-    typer.echo(f"\n{title}:")
+    run_log.echo(f"\n{title}:")
     for problem in problems:
-        typer.echo(f"  {problem}")
+        run_log.echo(f"  {problem}")
 
 
 def _describe_abort(error: triangle.ScrapeAbortedException) -> str:
@@ -389,7 +394,7 @@ def _check_known(kind: str, codes: list[str], known: set[str]):
         utils.fail(f"No {kind} in the database with code {', '.join(unknown)}")
 
 
-@cli.command(name="skus", short_help="fetch product SKUs")
+@cli.command(name="skus", cls=run_log.LoggedCommand, short_help="fetch product SKUs")
 def scrape_skus(
     context: typer.Context,
     db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
@@ -427,6 +432,7 @@ def scrape_skus(
     stops if the retailer keeps refusing the requests, or if the format of its
     responses seems to have changed.
     """
+    utils.start_run_log(context, db_path, "skus")
     utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
@@ -466,6 +472,7 @@ def scrape_skus(
                 )
                 try:
                     skus = list(inventory)
+                    logger.debug(f"Product {product.code} has the SKUs {skus}")
                     with utils.database_write(repository):
                         for sku in skus:
                             result = repository.add_sku(
@@ -483,12 +490,14 @@ def scrape_skus(
                     with utils.database_write(repository):
                         repository.mark_skus_checked(product)
 
+                    logger.debug(f"Product {product.code} no longer exists")
                     summary.num_missing_products += 1
                     missing.append(f"{product.code} {product.name}")
                 except triangle.UnknownProductErrorException as e:
                     with utils.database_write(repository):
                         repository.mark_skus_check_failed(product)
 
+                    logger.warning(f"Failed to get the SKUs of {product.code}: {e}")
                     summary.num_failed_products += 1
                     failures.append(f"{product.code} {product.name}: {e}")
 
@@ -515,7 +524,9 @@ def scrape_skus(
         utils.fail(abort_reason)
 
 
-@cli.command(name="prices", short_help="fetch current product prices")
+@cli.command(
+    name="prices", cls=run_log.LoggedCommand, short_help="fetch current product prices"
+)
 def scrape_prices(
     context: typer.Context,
     db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
@@ -565,6 +576,7 @@ def scrape_prices(
     stops if the retailer keeps refusing the requests, or if the format of its
     responses seems to have changed.
     """
+    utils.start_run_log(context, db_path, "prices")
     utils.lock_database(context, db_path)
     repository = utils.get_product_repository_from_sqlite_file_auto_upgrade(
         context, db_path
@@ -581,7 +593,7 @@ def scrape_prices(
         )
         for product in repository.products(codes=product_codes):
             if not product.skus:
-                typer.echo(
+                run_log.echo(
                     f'No known SKU for product {product.code}, see "ct scrape skus"'
                 )
 
@@ -608,6 +620,9 @@ def scrape_prices(
         with utils.database_write(repository):
             repository.mark_price_checks_failed(codes)
 
+        logger.warning(
+            f"Failed to get the price of the SKUs {', '.join(codes)}: {reason}"
+        )
         summary.num_failed += len(codes)
         failures.append(f"{reason}: {', '.join(codes)}")
 

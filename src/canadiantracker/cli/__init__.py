@@ -72,6 +72,15 @@ def main(
             "varied at random (0: no limit)",
         ),
     ] = fetch.DEFAULT_REQUEST_INTERVAL,
+    run_log: Annotated[
+        bool,
+        typer.Option(
+            "--run-log/--no-run-log",
+            envvar="CT_RUN_LOG",
+            help="Whether the scrapes record a detailed log of their run, in a "
+            'directory next to the database, named after it with ".logs" appended',
+        ),
+    ] = True,
 ):
     """
     CanadianTracker tracks the inventory and prices of your favorite canadian
@@ -84,6 +93,7 @@ def main(
         backend=fetch_backend,
         chromium_profile=str(chromium_profile),
         request_interval=request_interval,
+        run_log=run_log,
     )
 
 

@@ -2,6 +2,7 @@
 
 import datetime
 import email.utils
+import json
 import logging
 import random
 import time
@@ -28,6 +29,8 @@ _FIRST_BACKOFF = 10.0
 _MAX_BACKOFF = 600.0
 # Longest wait that a Retry-After header can ask for.
 _MAX_RETRY_AFTER = 3600.0
+# Characters logged of the body of a response.
+_MAX_LOGGED_BODY = 10_000
 
 
 def _parse_retry_after(value: str) -> float | None:
@@ -85,7 +88,9 @@ class ThrottledFetcher(Fetcher):
         headers: Mapping[str, str],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> Response:
-        return self._send(lambda: self._fetcher.get(url, headers, timeout))
+        return self._send(
+            f"GET {url}", lambda: self._fetcher.get(url, headers, timeout)
+        )
 
     def post(
         self,
@@ -94,12 +99,15 @@ class ThrottledFetcher(Fetcher):
         body: dict[str, object],
         timeout: float = DEFAULT_TIMEOUT,
     ) -> Response:
-        return self._send(lambda: self._fetcher.post(url, headers, body, timeout))
+        return self._send(
+            f"POST {url} {json.dumps(body)}",
+            lambda: self._fetcher.post(url, headers, body, timeout),
+        )
 
     def close(self) -> None:
         self._fetcher.close()
 
-    def _send(self, send: Callable[[], Response]) -> Response:
+    def _send(self, description: str, send: Callable[[], Response]) -> Response:
         """Wait until a request is allowed to start, then send it."""
         if self._max_requests and self._num_requests >= self._max_requests:
             raise BudgetExhaustedError(
@@ -122,7 +130,20 @@ class ThrottledFetcher(Fetcher):
         jitter = random.uniform(1 - _JITTER, 1 + _JITTER)
         self._next_start = now + self._interval * jitter
 
-        response = send()
+        logger.debug(f"Sending {description}")
+        try:
+            response = send()
+        except Exception as e:
+            logger.debug(f"No response after {time.monotonic() - now:.2f} s: {e}")
+            raise
+
+        logger.debug(
+            f"Got status code {response.status_code}, {len(response.text)} "
+            f"characters, after {time.monotonic() - now:.2f} s"
+        )
+        # Keep what could tell why the request failed.
+        if not response.ok:
+            logger.debug(f"Response body: {response.text[:_MAX_LOGGED_BODY]}")
 
         if response.is_objection:
             self._back_off(response)
