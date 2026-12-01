@@ -118,6 +118,13 @@ see ``--older-than``.  It also skips a product which can't be fetched after a fe
 reports it at the end.  It stops if the retailer keeps refusing the requests (HTTP
 403), or if the responses about many products in a row can't be understood.
 
+To only fetch the SKUs of some products, whether recently checked or not, give
+their codes:
+
+.. code-block:: console
+
+  $ poetry run ct scrape skus 1234567P 7654321P
+
 ``scrape products`` also records the SKU and current price of the products
 having a single SKU, which ``scrape skus`` then skips.
 
