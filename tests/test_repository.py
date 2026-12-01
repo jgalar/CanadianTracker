@@ -512,3 +512,35 @@ def test_skus_oldest_price_first(
     assert codes == expected
     codes = [s.code[6] for s in repository.selected_skus([], ["1234567P"])]
     assert codes == expected
+
+
+def test_failed_attempts_go_last(repository: storage.ProductRepository):
+    """A failed attempt moves an entry back, without making it checked."""
+    for index in (1, 2):
+        product = repository.add_product(f"{index:07}P", "Hello", False, "/foo").product
+        repository.add_sku(product, f"{index:07}", None)
+
+    first = repository.get_product_by_code("0000001P")
+    assert first
+    repository.mark_skus_check_failed(first)
+    repository.mark_price_checks_failed(["0000001"])
+
+    products = repository.products_needing_sku_scrape(1)
+    assert [p.code for p in products] == ["0000002P", "0000001P"]
+    skus = repository.skus_needing_price_scrape(1)
+    assert [s.code for s in skus] == ["0000002", "0000001"]
+
+
+def test_category_attempt_times(repository: storage.ProductRepository):
+    categories = [_Category(id, id) for id in "ABC"]
+    repository.sync_categories(categories)
+    repository.mark_category_listed("A")
+    repository.mark_category_listing_failed("A")
+    repository.mark_category_listing_failed("B")
+
+    times = repository.category_attempt_times()
+
+    assert sorted(times) == ["A", "B"]
+    entry = repository.categories.filter_by(id="A").one()
+    assert times["A"] == entry.listing_failed
+    assert repository.recently_listed_category_ids(1) == {"A"}
