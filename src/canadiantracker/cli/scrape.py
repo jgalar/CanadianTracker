@@ -365,18 +365,16 @@ def _split_codes(codes: str) -> list[str]:
 
 
 def _known_product_codes(
-    repository: storage.ProductRepository, codes: str
+    repository: storage.ProductRepository, codes: list[str]
 ) -> list[str]:
-    """Split a comma-separated list of codes of products, all of which must be in
-    the database."""
-    result = _split_codes(codes)
+    """Return `codes`, product codes which must all be in the database."""
     try:
-        known = {product.code for product in repository.products(codes=result)}
+        known = {product.code for product in repository.products(codes=codes)}
     except ValueError as e:
         utils.fail(str(e))
 
-    _check_known("product", result, known)
-    return result
+    _check_known("product", codes, known)
+    return codes
 
 
 def _known_sku_codes(repository: storage.ProductRepository, codes: str) -> list[str]:
@@ -397,14 +395,8 @@ def _check_known(kind: str, codes: list[str], known: set[str]):
 @cli.command(name="skus", cls=run_log.LoggedCommand, short_help="fetch product SKUs")
 def scrape_skus(
     context: typer.Context,
+    products: Annotated[list[str] | None, typer.Argument(metavar="PRODUCTS")] = None,
     db_path: utils.DbPathOption = utils.DEFAULT_DB_PATH,
-    products: Annotated[
-        str | None,
-        typer.Option(
-            metavar="PRODUCTS",
-            help="Comma-separated list of product codes to scrape SKUs for",
-        ),
-    ] = None,
     older_than: Annotated[
         int,
         typer.Option(
@@ -420,10 +412,12 @@ def scrape_skus(
     """
     Fetch product SKUs.
 
+    The SKUs of all the products are fetched, unless restricted to those whose
+    codes are given as PRODUCTS (e.g. 1234567P).
+
     Single-SKU products whose SKU is already known are skipped, as well as
-    products checked recently (see --older-than).  The products selected with
-    --products are all processed.  Those never attempted come first, then those
-    attempted the longest ago.
+    products checked recently (see --older-than), except if given as PRODUCTS.
+    Those never attempted come first, then those attempted the longest ago.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the products
     processed.
@@ -439,7 +433,7 @@ def scrape_skus(
     )
 
     num_skipped = 0
-    if products is None:
+    if not products:
         products_query = repository.products_needing_sku_scrape(older_than)
         count = products_query.count()
         num_skipped = repository.products_needing_sku_scrape().count() - count
@@ -589,7 +583,9 @@ def scrape_prices(
     else:
         sku_codes = [] if skus is None else _known_sku_codes(repository, skus)
         product_codes = (
-            [] if products is None else _known_product_codes(repository, products)
+            []
+            if products is None
+            else _known_product_codes(repository, _split_codes(products))
         )
         for product in repository.products(codes=product_codes):
             if not product.skus:

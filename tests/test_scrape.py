@@ -372,7 +372,7 @@ def test_skus_without_formatted_code(
 
     _fake_product_family(monkeypatch, respond)
     db_path = _database_with_products(tmp_path, 1)
-    args = ["scrape", "skus", "--db-path", db_path, "--products", "0000001P"]
+    args = ["scrape", "skus", "--db-path", db_path, "0000001P"]
 
     assert CliRunner().invoke(cli, args).exit_code == 0
     repository = storage.ProductRepository(db_path)
@@ -475,7 +475,7 @@ def test_skus_recently_checked(monkeypatch: pytest.MonkeyPatch, tmp_path: pathli
 
     for extra, codes in (
         (["--older-than", "0"], {"0000001P", "0000002P", "0000003P", "0000004P"}),
-        (["--products", "0000001P"], {"0000001P"}),
+        (["0000001P"], {"0000001P"}),
     ):
         requested.clear()
         assert CliRunner().invoke(cli, [*args, *extra]).exit_code == 0
@@ -677,8 +677,8 @@ def test_prices_selection(
         ("prices", ["--skus", "0000001,9999999"], "No SKU in the database"),
         ("prices", ["--products", "9999999P"], "No product in the database"),
         ("prices", ["--products", "bad"], "Wrong format"),
-        ("skus", ["--products", "9999999P"], "No product in the database"),
-        ("skus", ["--products", "bad"], "Wrong format"),
+        ("skus", ["9999999P"], "No product in the database"),
+        ("skus", ["0000001P", "bad"], "Wrong format"),
     ],
 )
 def test_unknown_selection(
