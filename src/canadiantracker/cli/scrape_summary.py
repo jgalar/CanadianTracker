@@ -198,6 +198,7 @@ class ProductsSummary:
             f"    incomplete: {listing.num_incomplete_pages}",
             f"  Requests: {listing.num_requests}",
             f"    failed: {listing.num_failed_requests}",
+            f"    with an error status: {listing.num_error_responses}",
             f"    repeated for lack of products: {listing.num_repeated_requests}",
             f"  Data received: {_format_size(listing.num_bytes)}",
         ]

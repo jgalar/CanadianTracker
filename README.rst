@@ -175,6 +175,12 @@ seconds.  Change the average with the ``--request-interval`` option or the
 
   $ poetry run ct --request-interval 5 scrape prices
 
+When a response has the status 429 (too many requests) or 5xx (server error),
+the next request waits longer, even without a rate limit: 10 seconds, then twice
+as long after each such response in a row, up to 10 minutes.  A ``Retry-After``
+header asking for longer is obeyed, up to an hour.  With the ``chromium``
+backend, it is only seen if the retailer lets the page read it.
+
 Fetch Backends
 --------------
 

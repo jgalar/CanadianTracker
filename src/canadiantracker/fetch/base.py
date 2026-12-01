@@ -27,10 +27,18 @@ class Response:
 
     status_code: int
     text: str
+    # The Retry-After header, if there is one and it can be read.
+    retry_after: str | None = None
 
     @property
     def ok(self) -> bool:
         return self.status_code < 400
+
+    @property
+    def is_objection(self) -> bool:
+        """Whether the status asks to slow down: too many requests, or a server
+        in trouble."""
+        return self.status_code == 429 or 500 <= self.status_code < 600
 
     def json(self) -> tjson.ObjVal:
         """Decode the body as a JSON object, with floating point numbers as
