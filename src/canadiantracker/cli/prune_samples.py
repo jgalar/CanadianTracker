@@ -61,7 +61,7 @@ def prune_samples(
             else:
                 last_sample, last_is_interval_start = last_sample_tuple
 
-                assert sample.sample_time >= last_sample.sample_time
+                assert sample.sample_time > last_sample.sample_time
 
                 if not last_is_interval_start:
                     repository.delete_sample(last_sample)
