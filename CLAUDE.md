@@ -41,6 +41,16 @@ These are observations, not documented guarantees.
   requests now go to `www.canadiantire.ca/api/v1/`, where `curl` worked
   (2026-12-01, a few dozen requests).
 - There, productFamily returns HTTP 410 for an unknown product code.
-- The v2 PriceAvailability leaves unknown SKUs out of its response, but returns
-  HTTP 404 if that leaves none.  It seemed not to know the "B" SKUs.  `isOnSale`
-  tells that a SKU is on sale, `priceValidUntil` was always null.
+- The v2 PriceAvailability (2026-12-01):
+  - It answers about the first 100 SKUs of a request, and ignores the others
+    without an error.
+  - It leaves unknown SKUs out of its response.  It returns HTTP 404 ("Atleast one
+    of SKU/Product must be included") for requests about "B" SKUs only or an
+    empty code, though not for an unknown 7-digit code.
+  - A code which isn't 7 digits, such as `abc` or a formatted code, empties the
+    response of a request: valid SKUs are dropped without an error.
+  - It returns HTTP 400 if the first SKU of the request is `0381130` or
+    `0381101`, valid ones (price $5.99, minimum order quantity 24, null stock).
+    They are answered about anywhere else in the request.  A request not
+    starting with them never got a 400.
+  - `isOnSale` tells that a SKU is on sale, `priceValidUntil` was always null.

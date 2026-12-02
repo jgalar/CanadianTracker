@@ -375,7 +375,14 @@ def test_price_budget_exhausted(monkeypatch: pytest.MonkeyPatch):
             codes.append(info.code)
 
     assert codes == checked == ["1"]
-    assert requests == [["1", "2", "3"], ["1"], ["2", "3"], ["2"]]
+    assert requests == [
+        ["1", "2", "3"],
+        ["2", "3", "1"],
+        ["1"],
+        ["2", "3"],
+        ["3", "2"],
+        ["2"],
+    ]
 
 
 def _fake_pages(
@@ -468,14 +475,16 @@ def test_resume_missing_page(
     assert stats.num_resumed_categories == 0
 
 
-def _prices_fake(monkeypatch: pytest.MonkeyPatch, retired: set[str]) -> list[list[str]]:
-    """Make the retailer refuse the batches including a retired SKU, and the
-    requests about one.  Return the list receiving the requests."""
+def _prices_fake(
+    monkeypatch: pytest.MonkeyPatch, refused_first: set[str]
+) -> list[list[str]]:
+    """Make the retailer refuse the requests starting with one of the SKUs
+    `refused_first`.  Return the list receiving the requests."""
     requests: list[list[str]] = []
 
     def prices(f: fetch.Fetcher, sku_codes: list[str]) -> fetch.Response:
         requests.append(list(sku_codes))
-        if retired & set(sku_codes):
+        if sku_codes[0] in refused_first:
             return fetch.Response(400, "Bad request")
         skus = [{"code": c, "currentPrice": {"value": 1}} for c in sku_codes]
         return fetch.Response(200, json.dumps({"skus": skus}, default=float))
@@ -494,23 +503,95 @@ def test_price_batches(monkeypatch: pytest.MonkeyPatch):
     assert [len(r) for r in requests] == [100, 100, 50]
 
 
-def test_price_refused_batch_in_halves(monkeypatch: pytest.MonkeyPatch):
-    requests = _prices_fake(monkeypatch, {"5"})
+def _fetch_prices(
+    codes: list[str],
+) -> tuple[list[str], list[str], dict[str, list[str]]]:
+    """Return the codes of the SKUs priced, of those checked, and the failures."""
     checked: list[str] = []
-    codes = [str(i) for i in range(1, 9)]
+    failed: dict[str, list[str]] = {}
     fetcher = triangle.PriceFetcher(
-        fetch.CurlFetcher(), iter(codes), on_checked=checked.extend
+        fetch.CurlFetcher(),
+        iter(codes),
+        on_checked=checked.extend,
+        on_failed=lambda codes, reason: failed.setdefault(reason, []).extend(codes),
     )
+    return [info.code for info in fetcher], checked, failed
 
-    assert [info.code for info in fetcher] == [c for c in codes if c != "5"]
+
+def test_price_refused_first(monkeypatch: pytest.MonkeyPatch):
+    """A SKU refused when first is asked about again, last."""
+    requests = _prices_fake(monkeypatch, {"1"})
+    codes = [str(i) for i in range(1, 9)]
+
+    priced, checked, failed = _fetch_prices(codes)
+
+    assert requests == [codes, [*codes[1:], "1"]]
+    assert sorted(priced) == sorted(checked) == sorted(codes)
+    assert not failed
+
+
+def test_price_several_refused_first(monkeypatch: pytest.MonkeyPatch):
+    """Several SKUs refused when first end up after another one."""
+    requests = _prices_fake(monkeypatch, {"1", "2"})
+    codes = [str(i) for i in range(1, 9)]
+
+    priced, checked, failed = _fetch_prices(codes)
+
     assert requests == [
         codes,
+        [*codes[1:], "1"],
         ["1", "2", "3", "4"],
+        ["2", "3", "4", "1"],
+        ["1", "2"],
+        ["2", "1"],
+        ["1"],
+        ["2"],
+        ["3", "4"],
         ["5", "6", "7", "8"],
-        ["5", "6"],
-        ["5"],
-        ["6"],
-        ["7", "8"],
+        # With 3 in front, the first of the last request that answered.
+        ["5", "1"],
+        ["5", "2"],
     ]
-    # The retired SKU was answered about too.
-    assert sorted(checked) == sorted(codes)
+    assert sorted(priced) == sorted(checked) == sorted(codes)
+    assert not failed
+
+
+def test_price_refused_alone_in_a_batch(monkeypatch: pytest.MonkeyPatch):
+    """The last SKU of the batches, alone in its own, is asked about after the first
+    one of the previous batch."""
+    requests = _prices_fake(monkeypatch, {"100"})
+    codes = [str(i) for i in range(101)]
+
+    priced, checked, failed = _fetch_prices(codes)
+
+    assert requests[1:] == [["100"], ["0", "100"]]
+    assert sorted(priced) == sorted(checked) == sorted(codes)
+
+
+def test_price_always_refused(monkeypatch: pytest.MonkeyPatch):
+    """SKUs refused even behind another one have no price info."""
+
+    def prices(f: fetch.Fetcher, sku_codes: list[str]) -> fetch.Response:
+        if "9" in sku_codes:
+            return fetch.Response(400, "Bad request")
+        skus = [{"code": c, "currentPrice": {"value": 1}} for c in sku_codes]
+        return fetch.Response(200, json.dumps({"skus": skus}, default=float))
+
+    monkeypatch.setattr(triangle, "request_price_availability", prices)
+
+    priced, checked, failed = _fetch_prices(["1", "2", "9"])
+
+    assert priced == ["1", "2"]
+    assert sorted(checked) == ["1", "2", "9"]
+    assert not failed
+
+
+def test_price_refused_without_companion(monkeypatch: pytest.MonkeyPatch):
+    """When all the SKUs are refused first, they are reported, not taken for
+    having no price."""
+    _prices_fake(monkeypatch, {"1", "2"})
+
+    priced, checked, failed = _fetch_prices(["1", "2"])
+
+    assert priced == checked == []
+    assert failed == {triangle._NO_COMPANION_REASON: ["1", "2"]}

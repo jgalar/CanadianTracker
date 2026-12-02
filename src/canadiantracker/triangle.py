@@ -1114,6 +1114,10 @@ class SkusInventory(Iterable):
         return response
 
 
+# Why the price of a SKU couldn't be obtained when all those asked about so far
+# were refused.
+_NO_COMPANION_REASON = "refused when asked first, with no SKU to ask first"
+
 # Error message of a price query in which no SKU is known to the retailer.
 _NO_KNOWN_SKU_ERROR = "Atleast one of SKU/Product must be included"
 
@@ -1160,6 +1164,8 @@ class PriceFetcher(Iterable):
         self._on_failed = on_failed
         self._on_batch_done = on_batch_done
         self._stats = stats if stats is not None else RequestStats()
+        # A SKU which was answered about when asked first in a request.
+        self._companion: str | None = None
 
     @staticmethod
     def _batches(it: Iterator, batch_max_size: int) -> Generator[list, None, None]:
@@ -1179,6 +1185,7 @@ class PriceFetcher(Iterable):
             exhausted = None
             try:
                 self._fetch(batch, result)
+                self._fetch_deferred(result)
             except BudgetExhaustedError as e:
                 # The batch may be partly done.
                 exhausted = e
@@ -1198,44 +1205,131 @@ class PriceFetcher(Iterable):
             if self._on_batch_done is not None:
                 self._on_batch_done(len(batch))
 
-    def _fetch(self, sku_codes: Sequence[str], result: _BatchResult):
-        """Ask about the SKUs `sku_codes` and add the outcome to `result`."""
+    def _request(
+        self,
+        sku_codes: Sequence[str],
+        result: _BatchResult,
+        wanted: Sequence[str],
+    ) -> Response | None:
+        """Ask about the SKUs `sku_codes`, of which only `wanted` are of interest.
+
+        Return the response, or None after recording in `result` the failure of
+        `wanted`."""
         try:
-            response = _request_with_retries(
+            return _request_with_retries(
                 lambda: request_price_availability(self._fetcher, sku_codes),
                 f"Price request of {len(sku_codes)} SKU(s) from {sku_codes[0]}",
                 self._stats,
                 _is_price_answer,
             )
         except RequestFailedException as e:
-            result.add_failure(sku_codes, str(e))
+            result.add_failure(wanted, str(e))
+            return None
+
+    def _fetch(self, sku_codes: Sequence[str], result: _BatchResult):
+        """Ask about the SKUs `sku_codes` and add the outcome to `result`."""
+        response = self._request(sku_codes, result, sku_codes)
+        if response is None:
             return
 
-        if response.status_code == 400 and len(sku_codes) > 1:
-            # Some SKUs are retired and probing their price will cause the server
-            # to return an "internal error" if they are part as part of the
-            # requested batch.  In those cases, split the batch in halves until
-            # the refused SKUs are alone.
-            logger.debug("Requesting the prices of a refused batch in halves")
+        if response.status_code == 400:
+            self._fetch_refused(sku_codes, result)
+            return
+
+        self._handle(response, sku_codes, sku_codes, result)
+
+    def _handle(
+        self,
+        response: Response,
+        asked: Sequence[str],
+        wanted: Sequence[str],
+        result: _BatchResult,
+    ):
+        """Add to `result` what a response, not a refusal, says about the SKUs
+        `wanted`, among those `asked` about."""
+        # The retailer leaves the SKUs it doesn't know out of its responses, but
+        # fails the request if that leaves none.
+        if response.status_code != 200:
+            logger.debug(f"No price info for the SKUs {wanted}")
+            result.checked += wanted
+            return
+
+        self._parse(response, asked, wanted, result)
+
+    def _fetch_refused(self, sku_codes: Sequence[str], result: _BatchResult):
+        """Go on after the refusal (HTTP 400) of a request about `sku_codes`.
+
+        The retailer was observed (2026-12-01) to refuse the requests whose first
+        SKU is among some valid ones, and to answer about these when they come
+        later.  Ask again with a different SKU first."""
+        if len(sku_codes) > 1:
+            logger.debug("Asking again about a refused batch, its first SKU last")
+            rotated = [*sku_codes[1:], sku_codes[0]]
+            response = self._request(rotated, result, sku_codes)
+            if response is None:
+                return
+
+            if response.status_code != 400:
+                self._handle(response, rotated, sku_codes, result)
+                return
+
+            # Several SKUs refusing to come first.  Split the batch, to bring each
+            # of them to the front of a request of its own.
+            logger.debug("Asking again about a refused batch in halves")
             middle = len(sku_codes) // 2
             self._fetch(sku_codes[:middle], result)
             self._fetch(sku_codes[middle:], result)
             return
 
-        # The retailer leaves the SKUs it doesn't know out of its responses, but
-        # fails the request if that leaves none.  A request about a single retired
-        # SKU can also be refused.
-        if response.status_code != 200:
-            logger.debug(f"No price info for the SKUs {sku_codes}")
-            result.checked += sku_codes
+        # A single SKU is first.  It needs another one before it, which is not
+        # known yet if all the SKUs asked about so far were refused.
+        if self._companion is None:
+            result.deferred += sku_codes
             return
 
-        self._parse(response, sku_codes, result)
+        self._fetch_behind_companion(sku_codes[0], result)
+
+    def _fetch_behind_companion(self, code: str, result: _BatchResult):
+        """Ask about the SKU `code` that refuses to come first."""
+        assert self._companion is not None
+        asked = [self._companion, code]
+        response = self._request(asked, result, [code])
+        if response is None:
+            return
+
+        if response.status_code == 400:
+            # Refused wherever it is: the SKU has no price info.
+            logger.debug(f"No price info for the SKU {code}")
+            result.checked.append(code)
+            return
+
+        self._handle(response, asked, [code], result)
+
+    def _fetch_deferred(self, result: _BatchResult):
+        """Ask about the SKUs which had to wait for another one to come first."""
+        deferred, result.deferred = result.deferred, []
+        for code in deferred:
+            if self._companion is None:
+                # Nothing is known to answer when first, so the SKU can't be asked
+                # about.  Don't take it for a SKU without a price.
+                result.add_failure([code], _NO_COMPANION_REASON)
+            else:
+                self._fetch_behind_companion(code, result)
 
     def _parse(
-        self, response: Response, sku_codes: Sequence[str], result: _BatchResult
+        self,
+        response: Response,
+        asked: Sequence[str],
+        wanted: Sequence[str],
+        result: _BatchResult,
     ):
-        """Add to `result` what a response says about the SKUs `sku_codes`."""
+        """Add to `result` what a response says about the SKUs `wanted`, among
+        those `asked` about."""
+        sku_codes = wanted
+        # The SKUs asked about only to come first.
+        others = set(asked) - set(wanted)
+        # Codes of all the items, those of the others included.
+        item_codes: set[str] = set()
         infos: list[PriceInfo] = []
         # The SKUs whose description can't be understood.
         bad_codes: list[str] = []
@@ -1244,6 +1338,10 @@ class PriceFetcher(Iterable):
         try:
             for item in response.json().at("skus", tjson.ArrayVal).iter(tjson.ObjVal):
                 info = PriceInfo(item)
+                item_codes.add(info.code)
+                if info.code in others:
+                    continue
+
                 try:
                     # Check that everything we use can be read.
                     _ = info.code, info.price, info.in_promo
@@ -1256,6 +1354,9 @@ class PriceFetcher(Iterable):
             error = e
             understood = {info.code for info in infos}
             bad_codes = [code for code in sku_codes if code not in understood]
+
+        if asked[0] in item_codes:
+            self._companion = asked[0]
 
         result.infos += infos
         result.checked += [code for code in sku_codes if code not in bad_codes]
@@ -1293,6 +1394,8 @@ class _BatchResult:
     checked: list[str] = dataclasses.field(default_factory=list)
     # Codes of the SKUs whose price couldn't be obtained, by reason.
     failed: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    # Codes of the SKUs refused when asked first, to ask about later.
+    deferred: list[str] = dataclasses.field(default_factory=list)
 
     def add_failure(self, sku_codes: Sequence[str], reason: str):
         self.failed.setdefault(reason, []).extend(sku_codes)
