@@ -777,6 +777,31 @@ def _price(code: str, value: int = 1) -> dict[str, object]:
     return {"code": code, "currentPrice": {"value": value}, "isOnSale": False}
 
 
+@pytest.mark.parametrize("discard_equal, num_samples", [(False, 3), (True, 2)])
+def test_prices_keep_equal_samples_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    discard_equal: bool,
+    num_samples: int,
+):
+    db_path = _database_with_products(tmp_path, 1)
+    repository = storage.ProductRepository(db_path)
+    repository.add_sku(repository.products().one(), "0000001", None)
+    repository.commit()
+    del repository
+    _fake_prices(monkeypatch, lambda codes: _prices_response(_price("0000001")))
+
+    args = ["scrape", "prices", "--db-path", db_path, "--older-than", "0"]
+    if discard_equal:
+        args.append("--discard-equal")
+
+    for _ in range(3):
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+
+    assert storage.DatabaseReader(db_path).count("samples") == num_samples
+
+
 def test_prices_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     price = 10
 
