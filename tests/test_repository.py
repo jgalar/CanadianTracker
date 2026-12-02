@@ -406,6 +406,41 @@ def test_upgrade_text_sku_index(tmp_path: str, sku_index: str, valid: bool):
         assert dump_database(path) == before
 
 
+def test_upgrade_sample_time_to_integer(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "b8d1f5a3e627")
+    connection = sqlite3.connect(path)
+    connection.executemany(
+        "INSERT INTO samples (sample_time, sku_index, in_promo, price_cents) "
+        "VALUES (?, ?, ?, ?)",
+        [
+            ("2026-01-01 12:34:56.789012", 1, 1, 100),
+            ("2026-07-01 00:00:00.000000", 2, 0, 250),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    storage.upgrade_database(path)
+
+    connection = sqlite3.connect(path)
+    rows = connection.execute(
+        "SELECT typeof(sample_time), sku_index, in_promo, price_cents FROM samples "
+        'ORDER BY "index"'
+    ).fetchall()
+    indexes = connection.execute("PRAGMA index_list(samples)").fetchall()
+    connection.close()
+    assert rows == [("integer", 1, 1, 100), ("integer", 2, 0, 250)]
+    assert [i[1] for i in indexes] == ["ix_samples_sku_index"]
+
+    # The local times are kept, minus the fractions of seconds.
+    repository = storage.ProductRepository(path)
+    assert [s.sample_time for s in repository.samples] == [
+        datetime.datetime(2026, 1, 1, 12, 34, 56),
+        datetime.datetime(2026, 7, 1, 0, 0, 0),
+    ]
+
+
 def test_upgrade_drops_raw_payload(tmp_path: str):
     path = os.path.join(tmp_path, "inventory.db")
     migrate_to(path, "e92b6f4c1a57")

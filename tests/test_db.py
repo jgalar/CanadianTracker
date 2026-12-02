@@ -60,7 +60,7 @@ def test_read_values_as_stored(db_path: str):
 
     assert row["price_cents"] == 999
     assert row["in_promo"] == 0
-    assert isinstance(row["sample_time"], str)
+    assert isinstance(row["sample_time"], int)
 
 
 def test_reader_does_not_modify(db_path: str):

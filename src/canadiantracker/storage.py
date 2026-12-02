@@ -137,6 +137,26 @@ class CategorySyncResult:
     num_absent: int = 0
 
 
+class _UnixTime(sqlalchemy.types.TypeDecorator[datetime.datetime]):
+    """A local time, stored as a count of seconds since the Unix epoch.
+
+    Much smaller in the database than the text that DateTime makes: there are
+    many samples."""
+
+    impl = sqlalchemy.Integer
+    cache_ok = True
+
+    def process_bind_param(
+        self, value: datetime.datetime | None, dialect: sqlalchemy.Dialect
+    ) -> int | None:
+        return None if value is None else int(value.timestamp())
+
+    def process_result_value(
+        self, value: int | None, dialect: sqlalchemy.Dialect
+    ) -> datetime.datetime | None:
+        return None if value is None else datetime.datetime.fromtimestamp(value)
+
+
 class _Base(orm.DeclarativeBase):
     metadata = sqlalchemy.MetaData(
         naming_convention={
@@ -267,7 +287,7 @@ class _StorageSku(_Base):
                 _StorageProductSample.sku_index == self.index,
                 _StorageProductSample.sample_time >= cutoff,
             )
-            .order_by(_StorageProductSample.sample_time)
+            .order_by(_StorageProductSample.sample_time, _StorageProductSample.index)
         )
 
     def get_price_stats(self) -> SkuPriceStats | None:
@@ -292,7 +312,10 @@ class _StorageSku(_Base):
         latest = (
             session.query(_StorageProductSample.price_cents)
             .filter(_StorageProductSample.sku_index == self.index)
-            .order_by(_StorageProductSample.sample_time.desc())
+            .order_by(
+                _StorageProductSample.sample_time.desc(),
+                _StorageProductSample.index.desc(),
+            )
             .limit(1)
             .scalar()
         )
@@ -310,7 +333,7 @@ class _StorageProductSample(_Base):
     __tablename__ = "samples"
 
     index: Mapped[int] = mapped_column(primary_key=True, unique=True, index=True)
-    sample_time: Mapped[datetime.datetime]
+    sample_time: Mapped[datetime.datetime] = mapped_column(_UnixTime)
     sku_index: Mapped[int] = mapped_column(
         sqlalchemy.ForeignKey("skus.index"),
         index=True,
@@ -607,7 +630,7 @@ def upgrade_database(path: str) -> bool:
 
 
 def _latest(
-    *times: sqlalchemy.SQLColumnExpression[datetime.datetime | None],
+    *times: sqlalchemy.SQLColumnExpression[Any],
 ) -> sqlalchemy.ColumnElement[Any]:
     """The latest of some times, to order by.  Those all null come first."""
     # The max() of SQLite is null if any argument is.  The times are stored as
@@ -627,7 +650,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "b8d1f5a3e627"
+    ALEMBIC_REVISION = "c9e2a4b7d156"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
     # Age after which an unfinished listing of a category is not resumed.
@@ -827,8 +850,16 @@ class ProductRepository:
         successfully or not: those never attempted first, then the longest ago
         first."""
         # Listing the products gives samples without marking the SKUs as checked.
+        # Convert to the text the other times are stored as.
         last_sample = (
-            sqlalchemy.select(func.max(_StorageProductSample.sample_time))
+            sqlalchemy.select(
+                func.datetime(
+                    func.max(_StorageProductSample.sample_time),
+                    "unixepoch",
+                    "localtime",
+                    type_=sqlalchemy.String,
+                )
+            )
             .where(_StorageProductSample.sku_index == _StorageSku.index)
             .scalar_subquery()
         )
@@ -955,7 +986,10 @@ class ProductRepository:
         last_samples = (
             self._session.query(_StorageProductSample)
             .filter(_StorageProductSample.sku_index == sku.index)
-            .order_by(_StorageProductSample.sample_time.desc())
+            .order_by(
+                _StorageProductSample.sample_time.desc(),
+                _StorageProductSample.index.desc(),
+            )
             .limit(2)
             .all()
         )
