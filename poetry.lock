@@ -727,24 +727,6 @@ colors = ["colorama"]
 plugins = ["setuptools"]
 
 [[package]]
-name = "jinja2"
-version = "3.1.6"
-description = "A very fast and expressive template engine."
-optional = false
-python-versions = ">=3.7"
-groups = ["main"]
-files = [
-    {file = "jinja2-3.1.6-py3-none-any.whl", hash = "sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"},
-    {file = "jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d"},
-]
-
-[package.dependencies]
-MarkupSafe = ">=2.0"
-
-[package.extras]
-i18n = ["Babel (>=2.7)"]
-
-[[package]]
 name = "latest-user-agents"
 version = "0.0.5"
 description = "Get the latest user agent strings for major browsers and OSs"
@@ -1760,4 +1742,4 @@ files = [
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.13"
-content-hash = "a4b911ffb46e76d65e1ad8cd26c775ae80a07d9be4364a0f8f2d36c71f291f26"
+content-hash = "9d7cc7f136f696df41a3f4215a0225822a89404204f8c4921b44835f07e8affe"
