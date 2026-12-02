@@ -273,38 +273,19 @@ Then select the backend:
 Web Interface
 -------------
 
-There are two web frontends available:
-
-Legacy jQuery Frontend
-~~~~~~~~~~~~~~~~~~~~~~
-
-The legacy web interface is an npm project with its root in ``src/canadiantracker/web``.
-Build it with:
+The web interface is a Svelte 5 single page application, with live search, price
+sparklines and a responsive design.  It is an npm project with its root in
+``src/canadiantracker/web``.  Build it with:
 
 .. code-block:: console
 
   $ cd src/canadiantracker/web
   $ npm install
-  $ npm run build-dev # or build-prod
+  $ npm run build
 
-The Javascript and CSS output files will be placed in
-``src/canadiantracker/web/dist`` and will be picked up by the web application.
-
-Modern Svelte Frontend
-~~~~~~~~~~~~~~~~~~~~~~
-
-A modern Svelte 5 frontend is available with live search, price sparklines,
-and responsive design. It is located in ``src/canadiantracker/web-svelte``.
-
-Build it with:
-
-.. code-block:: console
-
-  $ cd src/canadiantracker/web-svelte
-  $ npm install
-  $ npm run build    # Production build
-
-For development with hot reload:
+The output goes to ``src/canadiantracker/web/dist``, where the web application
+picks it up.  For development with hot reload, which proxies the API requests to
+``ct serve`` on port 5000:
 
 .. code-block:: console
 
@@ -313,26 +294,20 @@ For development with hot reload:
 Serving the Web Interface
 -------------------------
 
-To serve the web interface locally, on port 5000 by default:
+To serve the web interface locally, on port 5000 by default, once it is built:
 
 .. code-block:: console
 
   $ poetry run ct serve
 
-Set ``CTSERVER_USE_SVELTE=1`` to serve the Svelte frontend.
-
 uvicorn can also be used directly:
 
 .. code-block:: console
 
-  # Legacy frontend (default)
   $ CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337
-
-  # Modern Svelte frontend
-  $ CTSERVER_USE_SVELTE=1 CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337
 
 For production with multiple workers:
 
 .. code-block:: console
 
-  $ CTSERVER_USE_SVELTE=1 CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337 --workers 4
+  $ CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337 --workers 4

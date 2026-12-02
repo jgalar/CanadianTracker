@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 from typer.testing import CliRunner
 
-from canadiantracker import storage
+from canadiantracker import frontend, storage
 from canadiantracker.cli import cli
 
 
@@ -173,3 +173,15 @@ def test_help_example(db_path: str, command: str):
     )
 
     assert result.exit_code == 0, result.output
+
+
+def test_serve_without_frontend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, db_path: str
+):
+    monkeypatch.setattr(frontend, "DIST_DIR", tmp_path / "missing")
+
+    result = CliRunner().invoke(cli, ["serve", "--db-path", db_path])
+
+    assert result.exit_code == 1
+    assert "The web frontend is not built" in result.output
+    assert "npm run build" in result.output

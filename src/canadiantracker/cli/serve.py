@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 import uvicorn
 
+from canadiantracker import frontend
 from canadiantracker.cli import utils
 
 
@@ -24,6 +25,14 @@ def serve(
     """
     # Report a missing or outdated database now, not on the first request.
     utils.get_product_repository_from_sqlite_file_check_version(db_path)
+
+    if not frontend.is_built():
+        utils.fail(
+            f"The web frontend is not built.  Build it with:\n\n"
+            f"  cd {frontend.DIST_DIR.parent}\n"
+            f"  npm install\n"
+            f"  npm run build"
+        )
 
     with tempfile.NamedTemporaryFile(
         prefix="ct-serve-", suffix=".env", mode="w"

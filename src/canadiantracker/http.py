@@ -1,36 +1,16 @@
 import json
 import os
-from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 
-from canadiantracker import storage
+from canadiantracker import frontend, storage
 
 app = FastAPI()
 
-# Determine which frontend to use
-_use_svelte = os.environ.get("CTSERVER_USE_SVELTE", "0") == "1"
-_base_dir = Path(__file__).parent
+app.mount("/assets", StaticFiles(directory=frontend.DIST_DIR / "assets"), name="assets")
 
-if _use_svelte:
-    # Serve Svelte SPA assets
-    app.mount(
-        "/assets",
-        StaticFiles(directory=_base_dir / "web-svelte" / "dist" / "assets"),
-        name="assets",
-    )
-else:
-    # Serve legacy jQuery frontend
-    app.mount(
-        "/static",
-        StaticFiles(directory=_base_dir / "web" / "dist"),
-        name="static",
-    )
-
-_templates = Jinja2Templates(directory=_base_dir / "web" / "templates")
 _repository: storage.ProductRepository | None = None
 
 
@@ -230,50 +210,16 @@ async def api_skus_samples(sku_code: str) -> list[dict]:
     return [serialize_product_info_sample(sample) for sample in sku.samples]
 
 
-def _serve_svelte_index() -> FileResponse:
-    """Serve the Svelte SPA index.html."""
-    return FileResponse(_base_dir / "web-svelte" / "dist" / "index.html")
+def _serve_index() -> FileResponse:
+    """Serve the single page application, which handles the path itself."""
+    return FileResponse(frontend.DIST_DIR / "index.html")
 
 
-def make_sku_url(sku_code: str, product_url: str) -> str | None:
-    """Derive the url for sku SKU_CODE, given that the url for the product
-    is PRODUCT_URL."""
-    if not product_url.endswith("p.html"):
-        return None
-
-    return product_url[0:-4] + sku_code + ".html"
+@app.get("/", response_model=None)
+async def index() -> FileResponse:
+    return _serve_index()
 
 
-@app.get("/", response_class=HTMLResponse, response_model=None)
-async def index(request: Request) -> Response:
-    if _use_svelte:
-        return _serve_svelte_index()
-    return _templates.TemplateResponse("index.html", {"request": request})
-
-
-@app.get("/products/{product_code}", response_class=HTMLResponse, response_model=None)
-async def one_product(request: Request, product_code: str) -> Response:
-    if _use_svelte:
-        return _serve_svelte_index()
-    product = _get_repository().get_product_by_code(product_code)
-    return _templates.TemplateResponse(
-        "product.html", {"request": request, "product": product}
-    )
-
-
-@app.get("/skus/{sku_code}", response_class=HTMLResponse, response_model=None)
-async def one_sku(request: Request, sku_code: str) -> Response:
-    if _use_svelte:
-        return _serve_svelte_index()
-    sku = _get_repository().get_sku_by_code(sku_code)
-    if sku is None:
-        raise HTTPException(status_code=404, detail="SKU not found")
-
-    product_url = sku.product.url
-    if product_url:
-        sku_url = make_sku_url(sku.code, product_url)
-    else:
-        sku_url = None
-    return _templates.TemplateResponse(
-        "sku.html", {"request": request, "sku": sku, "sku_url": sku_url}
-    )
+@app.get("/skus/{sku_code}", response_model=None)
+async def one_sku(sku_code: str) -> FileResponse:
+    return _serve_index()
