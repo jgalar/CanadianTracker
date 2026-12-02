@@ -734,6 +734,7 @@ def test_prices_on_sale_and_unknown(
         return fetch.Response(200, json.dumps({"skus": skus}))
 
     monkeypatch.setattr(triangle, "request_price_availability", respond)
+    monkeypatch.setattr(triangle.PriceFetcher, "_BATCH_SIZE", 50)
 
     result = CliRunner().invoke(cli, ["scrape", "prices", "--db-path", db_path])
 
@@ -764,6 +765,8 @@ def _fake_prices(
         triangle, "request_price_availability", lambda f, codes: respond(codes)
     )
     monkeypatch.setattr(triangle.time, "sleep", lambda delay: None)
+    # Small batches, for fewer SKUs in the tests.
+    monkeypatch.setattr(triangle.PriceFetcher, "_BATCH_SIZE", 50)
 
 
 def _prices_response(*skus: dict[str, object]) -> fetch.Response:

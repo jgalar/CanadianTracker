@@ -161,7 +161,7 @@ def request_product_family(fetcher: Fetcher, product_code: str) -> Response:
 
 
 def request_price_availability(fetcher: Fetcher, sku_codes: Sequence[str]) -> Response:
-    """Request the price and availability of some SKUs (at most 50)."""
+    """Request the price and availability of some SKUs (at most 100)."""
     url = (
         f"{_API_URL}/product/api/v2/product/sku/PriceAvailability?lang=en_CA&storeId=64"
     )
@@ -1127,8 +1127,9 @@ def _is_price_answer(response: Response) -> bool:
 class PriceFetcher(Iterable):
     """Fetches price info for SKUs in batches from the Triangle API."""
 
-    # The API limits requests to that many SKUs.
-    _BATCH_SIZE = 50
+    # The API answers about the first 100 SKUs of a request, ignoring the others
+    # without an error (observed 2026-12-01): never ask about more.
+    _BATCH_SIZE = 100
 
     def __init__(
         self,
@@ -1213,12 +1214,12 @@ class PriceFetcher(Iterable):
         if response.status_code == 400 and len(sku_codes) > 1:
             # Some SKUs are retired and probing their price will cause the server
             # to return an "internal error" if they are part as part of the
-            # requested batch. In those cases, fallback to requesting the prices
-            # one by one.
-            logger.debug("Requesting the prices of a refused batch one by one")
-            for code in sku_codes:
-                self._fetch([code], result)
-
+            # requested batch.  In those cases, split the batch in halves until
+            # the refused SKUs are alone.
+            logger.debug("Requesting the prices of a refused batch in halves")
+            middle = len(sku_codes) // 2
+            self._fetch(sku_codes[:middle], result)
+            self._fetch(sku_codes[middle:], result)
             return
 
         # The retailer leaves the SKUs it doesn't know out of its responses, but

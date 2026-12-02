@@ -106,7 +106,7 @@ def prices(
     raw: _RawOption = False,
 ):
     """
-    Show the price of the SKUs SKU_CODES (e.g. 1234567), at most 50 at a time.
+    Show the price of the SKUs SKU_CODES (e.g. 1234567), at most 100 at a time.
     """
     show_response(
         triangle.request_price_availability(utils.get_fetcher(context), sku_codes),
