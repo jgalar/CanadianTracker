@@ -99,6 +99,9 @@ class PriceSampleAddResult:
     previous_price: decimal.Decimal | None
     # Whether that sample was removed, being redundant.
     discarded_previous: bool
+    # Whether the new sample was not recorded: the SKU already has one made in
+    # the same second.
+    rejected: bool = False
 
 
 class CategoryInfo(Protocol):
@@ -287,7 +290,7 @@ class _StorageSku(_Base):
                 _StorageProductSample.sku_index == self.index,
                 _StorageProductSample.sample_time >= cutoff,
             )
-            .order_by(_StorageProductSample.sample_time, _StorageProductSample.index)
+            .order_by(_StorageProductSample.sample_time)
         )
 
     def get_price_stats(self) -> SkuPriceStats | None:
@@ -312,10 +315,7 @@ class _StorageSku(_Base):
         latest = (
             session.query(_StorageProductSample.price_cents)
             .filter(_StorageProductSample.sku_index == self.index)
-            .order_by(
-                _StorageProductSample.sample_time.desc(),
-                _StorageProductSample.index.desc(),
-            )
+            .order_by(_StorageProductSample.sample_time.desc())
             .limit(1)
             .scalar()
         )
@@ -331,12 +331,15 @@ class _StorageProductSample(_Base):
     """A price sample for a SKU at a point in time."""
 
     __tablename__ = "samples"
+    # The samples of a SKU are stored together, in order of time, and no other
+    # index is needed: a sample takes about half the space.
+    __table_args__ = {"sqlite_with_rowid": False}
 
-    index: Mapped[int] = mapped_column(primary_key=True, unique=True, index=True)
-    sample_time: Mapped[datetime.datetime] = mapped_column(_UnixTime)
     sku_index: Mapped[int] = mapped_column(
-        sqlalchemy.ForeignKey("skus.index"),
-        index=True,
+        sqlalchemy.ForeignKey("skus.index"), primary_key=True, autoincrement=False
+    )
+    sample_time: Mapped[datetime.datetime] = mapped_column(
+        _UnixTime, primary_key=True, autoincrement=False
     )
     in_promo: Mapped[bool]
     price_cents: Mapped[int]
@@ -348,10 +351,11 @@ class _StorageProductSample(_Base):
         price: decimal.Decimal,
         in_promo: bool,
         sku: _StorageSku,
+        sample_time: datetime.datetime,
     ):
         self.price_cents = int(price * 100)
         self.in_promo = in_promo
-        self.sample_time = datetime.datetime.now()
+        self.sample_time = sample_time
         self.sku = sku
 
     @property
@@ -363,9 +367,8 @@ class _StorageProductSample(_Base):
             "_StorageProductSample("
             + ", ".join(
                 [
-                    f"index={self.index}",
-                    f"sample_time={self.sample_time}",
                     f"sku_index={self.sku_index}",
+                    f"sample_time={self.sample_time}",
                     f"price_cents={self.price_cents}",
                 ]
             )
@@ -639,6 +642,11 @@ def _latest(
     return func.max(*(func.coalesce(t, never) for t in times))
 
 
+def _now() -> datetime.datetime:
+    """The current local time, to the second as the samples have."""
+    return datetime.datetime.now().replace(microsecond=0)
+
+
 def _start_of_recent(num_days: int) -> datetime.datetime:
     """Return the start of the last `num_days` calendar days, today included."""
     # Count whole days, so that running at about the same time every day with a
@@ -650,7 +658,7 @@ def _start_of_recent(num_days: int) -> datetime.datetime:
 class ProductRepository:
     """Repository for persisting and querying products, SKUs, and price samples."""
 
-    ALEMBIC_REVISION = "c9e2a4b7d156"
+    ALEMBIC_REVISION = "d1b7e3f98a24"
     # Seconds between the commits made by commit_periodically().
     COMMIT_INTERVAL = 10.0
     # Age after which an unfinished listing of a category is not resumed.
@@ -983,17 +991,23 @@ class ProductRepository:
         sku = self.get_sku_by_code(sku_code)
         assert sku
 
+        # Samples have a precision of one second, and a SKU has one at most per
+        # second.
+        now = _now()
         last_samples = (
             self._session.query(_StorageProductSample)
             .filter(_StorageProductSample.sku_index == sku.index)
-            .order_by(
-                _StorageProductSample.sample_time.desc(),
-                _StorageProductSample.index.desc(),
-            )
+            .order_by(_StorageProductSample.sample_time.desc())
             .limit(2)
             .all()
         )
         previous_price = last_samples[0].price if last_samples else None
+        if last_samples and last_samples[0].sample_time >= now:
+            logger.debug(f"Sample of SKU {sku_code} rejected: already has one at {now}")
+            return PriceSampleAddResult(
+                previous_price, discarded_previous=False, rejected=True
+            )
+
         redundant = False
 
         # Keep the sample starting each price interval, as well as the latest
@@ -1013,7 +1027,9 @@ class ProductRepository:
             f"Sample of SKU {sku_code}: price={price}, in_promo={in_promo}, "
             f"previous price={previous_price}, discarding previous={redundant}"
         )
-        new_sample = _StorageProductSample(price=price, in_promo=in_promo, sku=sku)
+        new_sample = _StorageProductSample(
+            price=price, in_promo=in_promo, sku=sku, sample_time=now
+        )
         self._session.add(new_sample)
         return PriceSampleAddResult(previous_price, discarded_previous=redundant)
 

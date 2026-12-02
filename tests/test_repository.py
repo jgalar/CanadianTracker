@@ -379,7 +379,7 @@ def test_upgrade_sample_sku_index(tmp_path: str):
         '(SELECT 1 FROM samples WHERE skus."index" = samples.sku_index)'
     ).fetchall()
     connection.close()
-    assert any("USING" in row[-1] and "ix_samples_sku_index" in row[-1] for row in plan)
+    assert any("USING" in row[-1] and "samples" in row[-1] for row in plan)
 
 
 @pytest.mark.parametrize("sku_index, valid", [("1", True), ("garbage", False)])
@@ -399,14 +399,14 @@ def test_upgrade_text_sku_index(tmp_path: str, sku_index: str, valid: bool):
     if valid:
         storage.upgrade_database(path)
         data = storage.DatabaseReader(path).read("samples")
-        assert data.rows[0][2] == 1
+        assert dict(zip((c.name for c in data.columns), data.rows[0]))["sku_index"] == 1
     else:
         with pytest.raises(storage.DatabaseUpgradeException, match="non-integer"):
             storage.upgrade_database(path)
         assert dump_database(path) == before
 
 
-def test_upgrade_sample_time_to_integer(tmp_path: str):
+def test_upgrade_samples_time_and_key(tmp_path: str):
     path = os.path.join(tmp_path, "inventory.db")
     migrate_to(path, "b8d1f5a3e627")
     connection = sqlite3.connect(path)
@@ -426,12 +426,10 @@ def test_upgrade_sample_time_to_integer(tmp_path: str):
     connection = sqlite3.connect(path)
     rows = connection.execute(
         "SELECT typeof(sample_time), sku_index, in_promo, price_cents FROM samples "
-        'ORDER BY "index"'
+        "ORDER BY sku_index"
     ).fetchall()
-    indexes = connection.execute("PRAGMA index_list(samples)").fetchall()
     connection.close()
     assert rows == [("integer", 1, 1, 100), ("integer", 2, 0, 250)]
-    assert [i[1] for i in indexes] == ["ix_samples_sku_index"]
 
     # The local times are kept, minus the fractions of seconds.
     repository = storage.ProductRepository(path)
@@ -439,6 +437,56 @@ def test_upgrade_sample_time_to_integer(tmp_path: str):
         datetime.datetime(2026, 1, 1, 12, 34, 56),
         datetime.datetime(2026, 7, 1, 0, 0, 0),
     ]
+
+
+def test_upgrade_samples_without_rowid(tmp_path: str):
+    path = os.path.join(tmp_path, "inventory.db")
+    migrate_to(path, "c9e2a4b7d156")
+    connection = sqlite3.connect(path)
+    connection.executemany(
+        "INSERT INTO samples (sample_time, sku_index, in_promo, price_cents) "
+        "VALUES (?, ?, ?, ?)",
+        [
+            (200, 2, 0, 250),
+            (100, 1, 1, 100),
+            # Same SKU and time: the first one is kept.
+            (100, 1, 0, 999),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    storage.upgrade_database(path)
+
+    connection = sqlite3.connect(path)
+    rows = connection.execute("SELECT * FROM samples").fetchall()
+    sql = connection.execute(
+        "SELECT sql FROM sqlite_schema WHERE name = 'samples'"
+    ).fetchone()[0]
+    connection.close()
+    assert rows == [(1, 100, 1, 100), (2, 200, 0, 250)]
+    assert "WITHOUT ROWID" in sql
+
+
+def test_sample_rejected_in_same_second(
+    repository: storage.ProductRepository, monkeypatch: pytest.MonkeyPatch
+):
+    product = repository.add_product("1234567P", "Hello", False, "/foo").product
+    repository.add_sku(product, "1234567", None)
+    now = datetime.datetime.now().replace(microsecond=0)
+    monkeypatch.setattr(storage, "_now", lambda: now)
+
+    first = repository.add_product_price_sample(
+        "1234567", decimal.Decimal(1), False, discard_equal=True
+    )
+    second = repository.add_product_price_sample(
+        "1234567", decimal.Decimal(2), False, discard_equal=True
+    )
+
+    assert not first.rejected
+    assert second.rejected
+    assert second.previous_price == decimal.Decimal(1)
+    assert [s.price for s in repository.samples] == [decimal.Decimal(1)]
 
 
 def test_upgrade_drops_raw_payload(tmp_path: str):

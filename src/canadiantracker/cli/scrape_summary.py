@@ -152,6 +152,9 @@ class ProductsSummary:
         assert product.sku is not None
         assert product.price is not None
 
+        if result.rejected:
+            return
+
         self.num_samples_added += 1
         if result.discarded_previous:
             self.num_samples_discarded += 1
@@ -429,6 +432,9 @@ class PricesSummary:
         in_promo: bool,
         result: storage.PriceSampleAddResult,
     ):
+        if result.rejected:
+            return
+
         self.num_priced += 1
         if result.discarded_previous:
             self.num_samples_discarded += 1
