@@ -383,7 +383,7 @@ def _add_product(
             product.sku.code,
             product.price,
             product.in_promo,
-            discard_equal=True,
+            discard_equal=False,
         )
         summary.add_price(product, price_result)
 
@@ -618,9 +618,9 @@ def scrape_prices(
         typer.Option(
             "--discard-equal",
             help="Discard the previous sample when it is not needed to record "
-            "price changes",
+            "price changes (by default, all samples are kept)",
         ),
-    ] = True,
+    ] = False,
     max_requests: _MaxRequestsOption = 0,
     max_duration: _MaxDurationOption = 0,
 ):
@@ -633,6 +633,10 @@ def scrape_prices(
     (e.g. 1234567P), which selects the SKUs of that product.
 
     Those never attempted come first, then those attempted the longest ago.
+
+    A sample is recorded for each price obtained, even if it didn't change.  With
+    --discard-equal, the previous sample is discarded when it is not needed to
+    record the price changes, as "ct prune-samples" does later.
 
     On a terminal, a progress bar is shown.  Use "ct -d" to also see the prices
     obtained.
