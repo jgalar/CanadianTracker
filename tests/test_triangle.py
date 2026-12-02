@@ -375,7 +375,7 @@ def test_price_budget_exhausted(monkeypatch: pytest.MonkeyPatch):
             codes.append(info.code)
 
     assert codes == checked == ["1"]
-    assert requests == [["1", "2", "3"], ["1"], ["2"]]
+    assert requests == [["1", "2", "3"], ["1"], ["2", "3"], ["2"]]
 
 
 def _fake_pages(
@@ -466,3 +466,51 @@ def test_resume_missing_page(
     # The missing page is requested a few times before giving up on it.
     assert [page for _, page in requested] == [3] * 5 + listed
     assert stats.num_resumed_categories == 0
+
+
+def _prices_fake(monkeypatch: pytest.MonkeyPatch, retired: set[str]) -> list[list[str]]:
+    """Make the retailer refuse the batches including a retired SKU, and the
+    requests about one.  Return the list receiving the requests."""
+    requests: list[list[str]] = []
+
+    def prices(f: fetch.Fetcher, sku_codes: list[str]) -> fetch.Response:
+        requests.append(list(sku_codes))
+        if retired & set(sku_codes):
+            return fetch.Response(400, "Bad request")
+        skus = [{"code": c, "currentPrice": {"value": 1}} for c in sku_codes]
+        return fetch.Response(200, json.dumps({"skus": skus}, default=float))
+
+    monkeypatch.setattr(triangle, "request_price_availability", prices)
+    return requests
+
+
+def test_price_batches(monkeypatch: pytest.MonkeyPatch):
+    requests = _prices_fake(monkeypatch, set())
+    codes = [f"{i:07}" for i in range(250)]
+    fetcher = triangle.PriceFetcher(fetch.CurlFetcher(), iter(codes))
+
+    assert [info.code for info in fetcher] == codes
+    # The API ignores the SKUs after the 100th.
+    assert [len(r) for r in requests] == [100, 100, 50]
+
+
+def test_price_refused_batch_in_halves(monkeypatch: pytest.MonkeyPatch):
+    requests = _prices_fake(monkeypatch, {"5"})
+    checked: list[str] = []
+    codes = [str(i) for i in range(1, 9)]
+    fetcher = triangle.PriceFetcher(
+        fetch.CurlFetcher(), iter(codes), on_checked=checked.extend
+    )
+
+    assert [info.code for info in fetcher] == [c for c in codes if c != "5"]
+    assert requests == [
+        codes,
+        ["1", "2", "3", "4"],
+        ["5", "6", "7", "8"],
+        ["5", "6"],
+        ["5"],
+        ["6"],
+        ["7", "8"],
+    ]
+    # The retired SKU was answered about too.
+    assert sorted(checked) == sorted(codes)
