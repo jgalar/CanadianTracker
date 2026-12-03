@@ -2,7 +2,7 @@
 
 ## Checks
 
-- `poetry run pytest` is fine to run after any change.
+- `uv run pytest` is fine to run after any change.
 - Run black, flake8, isort and basedpyright only before committing, not after
   each change.  basedpyright reports no errors: keep it that way.
 

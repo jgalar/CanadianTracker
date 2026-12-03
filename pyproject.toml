@@ -1,41 +1,60 @@
-[tool.poetry]
+[project]
 name = "canadiantracker"
 version = "0.1.0"
 description = ""
-authors = ["Jérémie Galarneau <jeremie.galarneau@gmail.com>"]
-include = ["src/canadiantracker/web/dist/**/*"]
+authors = [{ name = "Jérémie Galarneau", email = "jeremie.galarneau@gmail.com" }]
+requires-python = ">=3.13,<4"
+dependencies = [
+    "requests>=2.32.5,<3",
+    "SQLAlchemy>=2.0.44,<3",
+    "plotext>=5.3.2,<6",
+    "uvicorn>=0.38.0,<0.39",
+    "fastapi>=0.121.2,<0.122",
+    "python-dotenv>=1.2.1,<2",
+    "traceback-with-variables>=2.2.1,<3",
+    "latest-user-agents>=0.0.5,<0.0.6",
+    "curl-cffi>=0.13.0,<0.14",
+    "alembic>=1.17.2,<2",
+    "websockets>=15.0,<16",
+    "typer>=0.29.3,<0.30",
+    "rich>=15.0.0,<16",
+]
 
-[tool.poetry.dependencies]
-python = "^3.13"
-requests = "^2.32.5"
-SQLAlchemy = "^2.0.44"
-plotext = "^5.3.2"
-uvicorn = "^0.38.0"
-fastapi = "^0.121.2"
-python-dotenv = "^1.2.1"
-traceback-with-variables = "^2.2.1"
-latest-user-agents = "^0.0.5"
-curl-cffi = "^0.13.0"
-alembic = "^1.17.2"
-websockets = "^15.0"
-typer = "^0.29.3"
-rich = "^15.0.0"
+[project.scripts]
+ct = "canadiantracker.cli:cli"
 
-[tool.poetry.group.dev.dependencies]
-pytest = "^9.0.1"
-black = "^25.11.0"
-flake8 = "^7.3.0"
-flake8-annotations = "^3.2.0"
-isort = "^7.0.0"
-basedpyright = "^1.33.0"
-flake8-bugbear = "^25.11.29"
+[dependency-groups]
+dev = [
+    "pytest>=9.0.1,<10",
+    "black>=25.11.0,<26",
+    "flake8>=7.3.0,<8",
+    "flake8-annotations>=3.2.0,<4",
+    "isort>=7.0.0,<8",
+    "basedpyright>=1.33.0,<2",
+    "flake8-bugbear>=25.11.29,<26",
+]
 
 [build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
-[tool.poetry.scripts]
-ct = "canadiantracker.cli:cli"
+[tool.hatch.build]
+# Hatchling only reads the root .gitignore, not the web application's.  Include
+# its build output, ignored by git, but not its dependencies.
+artifacts = ["/src/canadiantracker/web/dist/"]
+exclude = ["node_modules/"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/canadiantracker"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src",
+    "tests",
+    "alembic.ini",
+    "README.rst",
+    ".flake8",
+]
 
 [tool.isort]
 profile = "black"
