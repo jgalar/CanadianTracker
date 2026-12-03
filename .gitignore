@@ -3,3 +3,4 @@
 chromium-profile/
 *.sqlite.lock
 *.sqlite.logs/
+.venv/

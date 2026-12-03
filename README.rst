@@ -27,24 +27,28 @@ Use ``--help`` on any of the commands for more information on their role and opt
 Getting Started
 ---------------
 
-Canadian Tracker uses `poetry` to manage its Python dependencies. As such, you
-can easily run the project from the development tree:
+Canadian Tracker uses `uv <https://docs.astral.sh/uv/>`_ to manage its Python
+dependencies.  As such, you can easily run the project from the development
+tree:
 
 .. code-block:: console
 
-  # Install all dependencies to a virtual environment
-  $ poetry install
+  # Install all dependencies to a virtual environment, in .venv
+  $ uv sync
+
+``uv run`` runs a command in that virtual environment, synchronizing it first if
+needed.
 
 ``ct --install-completion`` sets up the completion of ``ct`` commands in your
 shell, by modifying its configuration (``--show-completion`` prints the script
 instead).  Completion works where ``ct`` is in the ``PATH``, such as in the
-activated virtual environment, not through ``poetry run``.
+activated virtual environment, not through ``uv run``.
 
 Create an empty database:
 
 .. code-block:: console
 
-  $ poetry run ct init
+  $ uv run ct init
 
 The commands using a database take its path from the ``--db-path`` option or the
 ``CT_DB_PATH`` environment variable, ``inventory.sqlite`` in the current
@@ -61,7 +65,7 @@ of products and their SKUs:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape products
+  $ uv run ct scrape products
 
 By default, products are listed from all categories of the category tree, which
 takes a long time.  ``--category-levels`` restricts this to a comma-separated
@@ -73,7 +77,7 @@ Alternatively, list the products of specific categories, whose IDs are shown by
 
 .. code-block:: console
 
-  $ poetry run ct scrape products DC0001337 DC0001812
+  $ uv run ct scrape products DC0001337 DC0001812
 
 Each argument is a category selector:
 
@@ -96,7 +100,7 @@ of all those under it:
 
 .. code-block:: console
 
-  $ poetry run ct scrape products DC0000001 'DC0000001/**'
+  $ uv run ct scrape products DC0000001 'DC0000001/**'
 
 A category selected several times is only listed once.
 
@@ -129,13 +133,13 @@ recently checked or not, give their codes:
 
 .. code-block:: console
 
-  $ poetry run ct scrape skus 1234567P 7654321P
+  $ uv run ct scrape skus 1234567P 7654321P
 
 Then you can scrape the prices of the products in the inventory:
 
 .. code-block:: console:
 
-  $ poetry run ct scrape prices
+  $ uv run ct scrape prices
 
 SKUs already having a price from today are skipped, as well as those for which
 the retailer gave none today, see ``--older-than``.
@@ -149,7 +153,7 @@ their codes, or the codes of their products:
 
 .. code-block:: console
 
-  $ poetry run ct scrape prices 1234567 7654321 1234567P
+  $ uv run ct scrape prices 1234567 7654321 1234567P
 
 The three scrapes process first what was never attempted, then what was
 attempted the longest ago: categories by their last listing, products by the last
@@ -163,8 +167,8 @@ then ends successfully with its summary once either is reached:
 
 .. code-block:: console
 
-  $ poetry run ct scrape prices --older-than 0 --max-requests 1200
-  $ poetry run ct scrape skus --max-duration 90
+  $ uv run ct scrape prices --older-than 0 --max-requests 1200
+  $ uv run ct scrape skus --max-duration 90
 
 With a limit, ``scrape products`` counts the pages of each category right before
 listing it, and so shows its progress in categories.
@@ -182,18 +186,18 @@ Inspecting the Database
 
 .. code-block:: console
 
-  $ poetry run ct db tables
-  $ poetry run ct db products
-  $ poetry run ct db samples --tail --limit 20
+  $ uv run ct db tables
+  $ uv run ct db products
+  $ uv run ct db samples --tail --limit 20
 
 ``--where`` filters the rows and ``--order-by`` sorts them, both taking SQL, as
 understood by SQLite.  ``--help`` lists the columns of each table:
 
 .. code-block:: console
 
-  $ poetry run ct db products --where "name LIKE '%drill%'" --order-by name
-  $ poetry run ct db samples --where "price_cents < 500" --order-by "sample_time DESC"
-  $ poetry run ct db skus --where \
+  $ uv run ct db products --where "name LIKE '%drill%'" --order-by name
+  $ uv run ct db samples --where "price_cents < 500" --order-by "sample_time DESC"
+  $ uv run ct db skus --where \
       "product_index IN (SELECT \"index\" FROM products_static WHERE code = '1234567P')"
 
 The values are shown as stored.  100 rows are shown by default, see
@@ -216,7 +220,7 @@ seconds.  Change the average with the ``--request-interval`` option or the
 
 .. code-block:: console
 
-  $ poetry run ct --request-interval 5 scrape prices
+  $ uv run ct --request-interval 5 scrape prices
 
 When a response has the status 429 (too many requests) or 5xx (server error),
 the next request waits longer, even without a rate limit: 10 seconds, then twice
@@ -266,7 +270,7 @@ Then select the backend:
 
 .. code-block:: console
 
-  $ poetry run ct --fetch-backend chromium api categories
+  $ uv run ct --fetch-backend chromium api categories
 
 ``ct`` opens a tab in the browser, and closes it when done.
 
@@ -298,16 +302,16 @@ To serve the web interface locally, on port 5000 by default, once it is built:
 
 .. code-block:: console
 
-  $ poetry run ct serve
+  $ uv run ct serve
 
 uvicorn can also be used directly:
 
 .. code-block:: console
 
-  $ CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337
+  $ CTSERVER_SERVE_DB_PATH=inventory.sqlite uv run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337
 
 For production with multiple workers:
 
 .. code-block:: console
 
-  $ CTSERVER_SERVE_DB_PATH=inventory.sqlite poetry run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337 --workers 4
+  $ CTSERVER_SERVE_DB_PATH=inventory.sqlite uv run uvicorn canadiantracker.http:app --host 0.0.0.0 --port 1337 --workers 4

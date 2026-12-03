@@ -9,34 +9,24 @@ jobs:
         python-version: ["3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-      - name: Display Python version
-        run: python -c "import sys; print(sys.version)"
-      - name: Install poetry
-        run: pipx install poetry
-      - name: Cache poetry dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pypoetry
-          key: ${{ runner.os }}-poetry-${{ matrix.python-version }}-${{ hashFiles('**/poetry.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-poetry-${{ matrix.python-version }}-
-            ${{ runner.os }}-poetry-
+          enable-cache: true
       - name: Install dependencies
-        run: poetry install
+        run: uv sync --locked
+      - name: Display Python version
+        run: uv run python -c "import sys; print(sys.version)"
       - name: Black
-        run: poetry run black --check --diff .
+        run: uv run black --check --diff .
       - name: flake8
-        run: poetry run flake8 .
+        run: uv run flake8 .
       - name: isort
-        run: poetry run isort --check .
+        run: uv run isort --check .
       - name: basedpyright
-        run: poetry run basedpyright .
+        run: uv run basedpyright .
       - name: Run help
-        run: poetry run ct --help
+        run: uv run ct --help
       - name: Run tests
-        run: poetry run pytest
+        run: uv run pytest
