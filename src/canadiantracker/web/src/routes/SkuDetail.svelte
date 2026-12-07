@@ -19,6 +19,17 @@
   let chart: uPlot | null = null;
   let originalScales: { min: number; max: number } | null = null;
   let hoverInfo = $state<{ price: number; date: Date } | null>(null);
+  // The sample under the mouse pointer, with the position of its dot relative
+  // to chartContainer, and that position as a fraction of the plot's width and
+  // height, to keep the tooltip inside the plot.
+  let tooltip = $state<{
+    price: number;
+    date: Date;
+    left: number;
+    top: number;
+    xFraction: number;
+    yFraction: number;
+  } | null>(null);
 
   // WeakMaps to store event handlers for cleanup without using `any` type casting
   const dblClickHandlers = new WeakMap<uPlot, () => void>();
@@ -41,6 +52,49 @@
     return `$${(cents / 100).toFixed(2)}`;
   }
 
+  // Maximum distance, in CSS pixels, between the mouse pointer and a sample's
+  // dot to show the sample's tooltip.
+  const TOOLTIP_DISTANCE = 10;
+
+  function updateTooltip(u: uPlot) {
+    const idx = u.cursor.idx;
+    const left = u.cursor.left;
+    const top = u.cursor.top;
+    if (idx == null || left == null || top == null || left < 0) {
+      tooltip = null;
+      return;
+    }
+
+    const timestamp = u.data[0][idx];
+    const price = u.data[1][idx];
+    if (price == null) {
+      tooltip = null;
+      return;
+    }
+
+    const x = u.valToPos(timestamp, 'x');
+    const y = u.valToPos(price, 'y');
+    if (Math.hypot(x - left, y - top) > TOOLTIP_DISTANCE) {
+      tooltip = null;
+      return;
+    }
+
+    const overRect = u.over.getBoundingClientRect();
+    const containerRect = chartContainer.getBoundingClientRect();
+    tooltip = {
+      price,
+      date: new Date(timestamp * 1000),
+      left: overRect.left - containerRect.left + x,
+      top: overRect.top - containerRect.top + y,
+      xFraction: x / overRect.width,
+      yFraction: y / overRect.height,
+    };
+  }
+
+  function formatSampleTime(date: Date): string {
+    return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  }
+
   function createChart() {
     if (!chartContainer || samples.length === 0) return;
 
@@ -50,25 +104,10 @@
 
     // Reset originalScales so it gets recalculated for the new chart instance
     originalScales = null;
+    tooltip = null;
 
-    // Process data to create step chart (horizontal then vertical)
-    const processedTimes: number[] = [];
-    const processedPrices: number[] = [];
-
-    samples.forEach((sample, i) => {
-      const time = new Date(sample.sample_time).getTime() / 1000;
-      const price = parseFloat(sample.product_info.price);
-
-      if (i > 0) {
-        // Add point at new time with old price (horizontal line)
-        processedTimes.push(time);
-        processedPrices.push(processedPrices[processedPrices.length - 1]);
-      }
-
-      // Add actual point
-      processedTimes.push(time);
-      processedPrices.push(price);
-    });
+    const times = samples.map(sample => new Date(sample.sample_time).getTime() / 1000);
+    const prices = samples.map(sample => parseFloat(sample.product_info.price));
 
     const width = Math.min(chartContainer.clientWidth, 800);
     const height = 300;
@@ -98,7 +137,9 @@
           stroke: '#3b82f6',
           width: 2,
           fill: 'rgba(59, 130, 246, 0.1)',
-          points: { show: false },
+          // Hold each price until the next sample, with a dot on each sample.
+          paths: uPlot.paths.stepped!({ align: 1 }),
+          points: { show: true, size: 6, fill: '#3b82f6' },
         },
       ],
       scales: {
@@ -162,12 +203,13 @@
             } else {
               hoverInfo = null;
             }
+            updateTooltip(u);
           },
         ],
       },
     };
 
-    chart = new uPlot(opts, [processedTimes, processedPrices], chartContainer);
+    chart = new uPlot(opts, [times, prices], chartContainer);
   }
 
   function handleBack(event: MouseEvent) {
@@ -265,7 +307,19 @@
             </span>
           {/if}
         </div>
-        <div bind:this={chartContainer} class="w-full"></div>
+        <div bind:this={chartContainer} class="w-full relative">
+          {#if tooltip}
+            <!-- Above the dot, or below it near the top of the plot.  Its
+                 horizontal anchor follows the dot, to stay inside the plot. -->
+            <div
+              class="absolute z-10 pointer-events-none whitespace-nowrap rounded-md bg-gray-900 px-2 py-1 text-xs text-white shadow"
+              style="left: {tooltip.left}px; top: {tooltip.top}px; transform: translate({-tooltip.xFraction * 100}%, {tooltip.yFraction < 0.25 ? '10px' : 'calc(-100% - 10px)'});"
+            >
+              <div class="font-semibold">${tooltip.price.toFixed(2)}</div>
+              <div class="text-gray-300">{formatSampleTime(tooltip.date)}</div>
+            </div>
+          {/if}
+        </div>
         <p class="text-xs text-gray-400 mt-2">Drag horizontally to zoom, double-click or press R/Esc to reset</p>
       </div>
     {/if}
