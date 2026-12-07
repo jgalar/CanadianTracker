@@ -23,29 +23,14 @@
       chart.destroy();
     }
 
-    // Process data to create step chart (horizontal then vertical)
-    const processedTimes: number[] = [];
-    const processedPrices: number[] = [];
+    const times = data.map(point => point.time);
+    const prices = data.map(point => point.price);
 
     if (data.length === 1) {
-      // Single data point: create a horizontal line
-      const point = data[0];
-      const timeSpan = 60 * 60 * 24 * 7; // 1 week in seconds
-      processedTimes.push(point.time - timeSpan);
-      processedPrices.push(point.price);
-      processedTimes.push(point.time);
-      processedPrices.push(point.price);
-    } else {
-      data.forEach((point, i) => {
-        if (i > 0) {
-          // Add point at new time with old price (horizontal line)
-          processedTimes.push(point.time);
-          processedPrices.push(processedPrices[processedPrices.length - 1]);
-        }
-        // Add actual point
-        processedTimes.push(point.time);
-        processedPrices.push(point.price);
-      });
+      // Single sample: also draw its price over the previous week, without a
+      // dot at the start.
+      times.unshift(data[0].time - 60 * 60 * 24 * 7);
+      prices.unshift(data[0].price);
     }
 
     const isAtLow = currentPrice !== null && allTimeLow !== null && currentPrice <= allTimeLow;
@@ -66,6 +51,14 @@
           stroke: lineColor,
           width: 1.5,
           fill: isAtLow ? 'rgba(34, 197, 94, 0.1)' : 'rgba(107, 114, 128, 0.1)',
+          // Hold each price until the next sample, with a dot on each sample.
+          paths: uPlot.paths.stepped!({ align: 1 }),
+          points: {
+            show: true,
+            size: 3,
+            fill: lineColor,
+            filter: () => (data.length === 1 ? [1] : null),
+          },
         },
       ],
       scales: {
@@ -74,7 +67,7 @@
       },
     };
 
-    chart = new uPlot(opts, [processedTimes, processedPrices], container);
+    chart = new uPlot(opts, [times, prices], container);
   }
 
   onMount(() => {
